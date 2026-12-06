@@ -49,6 +49,17 @@ static VOID StallMs(ULONG Ms)
     }
 }
 
+static VOID SprdZeroMemory(PVOID Ptr, ULONG Len)
+{
+    PUCHAR p = (PUCHAR)Ptr;
+    ULONG  i;
+    for (i = 0; i < Len; i++) {
+        p[i] = 0;
+    }
+}
+
+#define StorPortZeroMemory(p, n) SprdZeroMemory((p), (ULONG)(n))
+
 /* ---------- SDHCI-R11 Hardware Operations ---------- */
 
 static BOOLEAN SprdSdhciReset(PSPRD_EMMC_EXT Dev, UCHAR Mask)

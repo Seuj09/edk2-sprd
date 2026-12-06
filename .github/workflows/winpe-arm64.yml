@@ -99,7 +99,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "td4160hid compile failed" }
 
           & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /MACHINE:ARM64 /NODEFAULTLIB `
-            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE /INTEGRITYCHECK:NO `
+            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE `
             /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
             /OUT:"C:\drv_out\td4160hid\td4160hid.sys" `
             "C:\drv_out\td4160hid\td4160hid.obj" "C:\drv_out\td4160hid\hdl_fw.obj" `
@@ -115,7 +115,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "sprdsdhc compile failed" }
 
           & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /MACHINE:ARM64 /NODEFAULTLIB `
-            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE /INTEGRITYCHECK:NO `
+            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE `
             /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
             /OUT:"C:\drv_out\sprdsdhc\sprdsdhc.sys" `
             "C:\drv_out\sprdsdhc\sprdsdhc.obj" `
