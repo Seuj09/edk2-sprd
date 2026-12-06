@@ -26,3 +26,6 @@
   gRenegadePkgTokenSpaceGuid.PcdDeviceCodeName|"X6525"
 
   gSprdTokenSpaceGuid.PcdMipiDisplayInitialized|TRUE
+
+[Components.common]
+  Silicon/Spreadtrum/ums9230/Drivers/SprdTd4160TouchDxe/SprdTd4160TouchDxe.inf

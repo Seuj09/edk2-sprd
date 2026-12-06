@@ -18,6 +18,7 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"UART1/DEBUG",             0x200B0000,   0x00001000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"UART2",                   0x200C0000,   0x00001000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"AP_I2C0_4",               0x200D0000,   0x00050000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+    {"AP_SPI3",                 0x20150000,   0x00001000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"SDIO0/SD",                0x201A0000,   0x00001000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"SDIO3/EMMC",              0x201D0000,   0x00001000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"AP_I2C5_6",               0x20210000,   0x00020000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},

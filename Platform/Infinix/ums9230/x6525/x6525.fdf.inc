@@ -1,4 +1,5 @@
 // per-device BSP DXEs
+  INF Silicon/Spreadtrum/ums9230/Drivers/SprdTd4160TouchDxe/SprdTd4160TouchDxe.inf
 
 // ACPI Tables (compiled from Silicon/Spreadtrum/ums9230/AcpiTables by iasl)
 FILE FREEFORM = 7E374E25-8E01-4FEE-87F2-390C23C606CD {

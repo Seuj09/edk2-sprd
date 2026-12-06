@@ -1,0 +1,48 @@
+## @file
+#  SprdTd4160TouchDxe.inf
+#
+#  OmniVision TD4160 TCM SPI3 touch DXE driver for Infinix Smart 8 (X6525 / UMS9230).
+#
+#  SPDX-License-Identifier: GPL-2.0-only
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = SprdTd4160TouchDxe
+  FILE_GUID                      = 41609230-6525-4c8d-a2b1-7f1e65254160
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = SprdTd4160TouchDxeInitialize
+
+[Sources.common]
+  SprdTd4160TouchDxe.h
+  SprdSpi3.c
+  SprdTd4160TouchDxe.c
+  HdlFirmware01.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  ArmPkg/ArmPkg.dec
+  EmbeddedPkg/EmbeddedPkg.dec
+  Silicon/Spreadtrum/SprdPkg/SprdPkg.dec
+  Silicon/Spreadtrum/ums9230/ums9230.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  IoLib
+  MemoryAllocationLib
+  TimerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Guids]
+  gEfiEventExitBootServicesGuid
+
+[Protocols]
+  gEfiAbsolutePointerProtocolGuid
+  gEfiDevicePathProtocolGuid
+
+[Depex]
+  TRUE
