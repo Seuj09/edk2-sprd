@@ -39,7 +39,7 @@ AddService = sprdsdhc, 0x00000002, SprdSdhc_Service_Inst
 [SprdSdhc_Service_Inst]
 DisplayName    = %ServiceDesc%
 ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
-StartType      = 0 ; SERVICE_BOOT_START
+StartType      = 3 ; SERVICE_DEMAND_START
 ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
 LoadOrderGroup = SCSI Miniport
 ServiceBinary  = %12%\sprdsdhc.sys
@@ -48,6 +48,7 @@ AddReg         = SprdSdhc_PnpInterface_AddReg
 [SprdSdhc_PnpInterface_AddReg]
 HKR, "Parameters\PnpInterface", "0",  0x00010001, 1
 HKR, "Parameters\PnpInterface", "15", 0x00010001, 1
+HKR, "Parameters", "BusType", 0x00010001, 0x0000000B
 HKR, "Parameters\Device", "NumberOfRequests", 0x00010001, 1
 
 [Strings]

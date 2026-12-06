@@ -756,31 +756,32 @@ static UCHAR HandleScsiCmd(PSPRD_EMMC_EXT Dev, PSCSI_REQUEST_BLOCK Srb)
     }
 }
 
-/* ---------- Storport Miniport Callbacks ---------- */
+/* ---------- Virtual Storport Miniport Callbacks ---------- */
 
 static ULONG SprdHwFindAdapter(
     PVOID                           DeviceExtension,
     PVOID                           HwContext,
     PVOID                           BusInformation,
+    PVOID                           LowerDevice,
     PCHAR                           ArgumentString,
     PPORT_CONFIGURATION_INFORMATION ConfigInfo,
     PBOOLEAN                        Again
     )
 {
-    PSPRD_EMMC_EXT        Dev = (PSPRD_EMMC_EXT)DeviceExtension;
-    STOR_PHYSICAL_ADDRESS RangeStart;
-    ULONG                 RangeLen = 0x1000UL;
-    ULONG                 PhysLen  = 0;
+    PSPRD_EMMC_EXT   Dev = (PSPRD_EMMC_EXT)DeviceExtension;
+    PHYSICAL_ADDRESS Pa, LowAddr, HighAddr, BoundAddr;
 
     UNREFERENCED_PARAMETER(HwContext);
     UNREFERENCED_PARAMETER(BusInformation);
+    UNREFERENCED_PARAMETER(LowerDevice);
     UNREFERENCED_PARAMETER(ArgumentString);
     if (Again != NULL) *Again = FALSE;
 
     SprdZeroMemory(Dev, sizeof(*Dev));
+    KeInitializeSpinLock(&Dev->IoLock);
     DiagWrite(L"Stage", 2);
-    DiagWrite(L"BusType", (ULONG)ConfigInfo->AdapterInterfaceType);
 
+    ConfigInfo->VirtualDevice               = TRUE;
     ConfigInfo->MaximumTransferLength       = SPRD_BOUNCE_SIZE;
     ConfigInfo->NumberOfPhysicalBreaks      = 64;
     ConfigInfo->NumberOfBuses               = 1;
@@ -793,39 +794,32 @@ static ULONG SprdHwFindAdapter(
     ConfigInfo->Dma32BitAddresses           = TRUE;
     ConfigInfo->Dma64BitAddresses           = SCSI_DMA64_MINIPORT_FULL64BIT_SUPPORTED;
     ConfigInfo->MapBuffers                  = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
-    ConfigInfo->SynchronizationModel        = StorSynchronizeHalfDuplex;
+    ConfigInfo->SynchronizationModel        = StorSynchronizeFullDuplex;
     ConfigInfo->SrbType                     = SRB_TYPE_SCSI_REQUEST_BLOCK;
 
     SprdEnableClocks();
 
-    if (ConfigInfo->NumberOfAccessRanges > 0 && ConfigInfo->AccessRanges != NULL) {
-        RangeStart = (*ConfigInfo->AccessRanges)[0].RangeStart;
-        if ((*ConfigInfo->AccessRanges)[0].RangeLength >= 0x1000UL) {
-            RangeLen = (*ConfigInfo->AccessRanges)[0].RangeLength;
-        }
-    } else {
-        RangeStart.QuadPart = 0x201D0000ULL;
-    }
-
-    Dev->SdhciBase = (PUCHAR)StorPortGetDeviceBase(
-        Dev, ConfigInfo->AdapterInterfaceType, ConfigInfo->SystemIoBusNumber,
-        RangeStart, RangeLen, FALSE
-        );
+    Pa.QuadPart = 0x201D0000ULL; /* UMS9230 SDIO3/eMMC */
+    Dev->SdhciBase = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000UL, PAGE_READWRITE | PAGE_NOCACHE);
     if (Dev->SdhciBase == NULL) {
         DiagWrite(L"Stage", 30);
         return SP_RETURN_ERROR;
     }
     DiagWrite(L"Stage", 3);
 
-    Dev->DmaArea = (PSPRD_DMA_AREA)StorPortGetUncachedExtension(Dev, ConfigInfo, sizeof(SPRD_DMA_AREA));
+    LowAddr.QuadPart   = 0ULL;
+    HighAddr.QuadPart  = 0xFFFFFFFFULL; /* Strictly < 4 GiB for verified 32-bit ADMA2 */
+    BoundAddr.QuadPart = 0ULL;
+    Dev->DmaArea = (PSPRD_DMA_AREA)MmAllocateContiguousMemorySpecifyCache(
+        sizeof(SPRD_DMA_AREA), LowAddr, HighAddr, BoundAddr, MmNonCached
+        );
     if (Dev->DmaArea == NULL) {
-        /* Fall back cleanly to PIO mode if Storport cannot allocate uncached DMA */
         Dev->UsePio = TRUE;
         DiagWrite(L"Stage", 40);
     } else {
         SprdZeroMemory(Dev->DmaArea, sizeof(SPRD_DMA_AREA));
-        Dev->DescPhys   = StorPortGetPhysicalAddress(Dev, NULL, Dev->DmaArea->DescRaw, &PhysLen);
-        Dev->BouncePhys = StorPortGetPhysicalAddress(Dev, NULL, Dev->DmaArea->Bounce,  &PhysLen);
+        Dev->DescPhys   = MmGetPhysicalAddress(Dev->DmaArea->DescRaw);
+        Dev->BouncePhys = MmGetPhysicalAddress(Dev->DmaArea->Bounce);
         Dev->UseAdma64  = (Dev->DescPhys.HighPart != 0 || Dev->BouncePhys.HighPart != 0);
         Dev->UsePio     = FALSE;
         DiagWrite(L"PhysHi", (ULONG)Dev->BouncePhys.HighPart);
@@ -850,7 +844,9 @@ static BOOLEAN SprdHwStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb)
 {
     PSPRD_EMMC_EXT Dev = (PSPRD_EMMC_EXT)DeviceExtension;
     UCHAR          SrbStatus = SRB_STATUS_SUCCESS;
+    KIRQL          OldIrql;
 
+    KeAcquireSpinLock(&Dev->IoLock, &OldIrql);
     switch (Srb->Function) {
         case SRB_FUNCTION_EXECUTE_SCSI:
             SrbStatus = HandleScsiCmd(Dev, Srb);
@@ -871,25 +867,50 @@ static BOOLEAN SprdHwStartIo(PVOID DeviceExtension, PSCSI_REQUEST_BLOCK Srb)
             SrbStatus = SRB_STATUS_INVALID_REQUEST;
             break;
     }
+    KeReleaseSpinLock(&Dev->IoLock, OldIrql);
 
     Srb->SrbStatus = SrbStatus;
     StorPortNotification(RequestComplete, Dev, Srb);
     return TRUE;
 }
 
-static BOOLEAN SprdHwInterrupt(PVOID DeviceExtension)
-{
-    UNREFERENCED_PARAMETER(DeviceExtension);
-    return FALSE;
-}
-
 static BOOLEAN SprdHwResetBus(PVOID DeviceExtension, ULONG PathId)
 {
     PSPRD_EMMC_EXT Dev = (PSPRD_EMMC_EXT)DeviceExtension;
+    KIRQL          OldIrql;
+
     UNREFERENCED_PARAMETER(PathId);
+    KeAcquireSpinLock(&Dev->IoLock, &OldIrql);
     SprdSdhciReset(Dev, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
     HostRestoreAfterReset(Dev);
+    KeReleaseSpinLock(&Dev->IoLock, OldIrql);
     return TRUE;
+}
+
+static VOID SprdHwFreeAdapterResources(PVOID DeviceExtension)
+{
+    PSPRD_EMMC_EXT Dev = (PSPRD_EMMC_EXT)DeviceExtension;
+    if (Dev->DmaArea != NULL) {
+        MmFreeContiguousMemorySpecifyCache(Dev->DmaArea, sizeof(SPRD_DMA_AREA), MmNonCached);
+        Dev->DmaArea = NULL;
+    }
+    if (Dev->SdhciBase != NULL) {
+        MmUnmapIoSpace(Dev->SdhciBase, 0x1000UL);
+        Dev->SdhciBase = NULL;
+    }
+}
+
+static VOID SprdHwProcessServiceRequest(PVOID DeviceExtension, PVOID Irp)
+{
+    PIRP pIrp = (PIRP)Irp;
+    pIrp->IoStatus.Status      = STATUS_NOT_SUPPORTED;
+    pIrp->IoStatus.Information = 0;
+    StorPortCompleteServiceIrp(DeviceExtension, Irp);
+}
+
+static VOID SprdHwCompleteServiceIrp(PVOID DeviceExtension)
+{
+    UNREFERENCED_PARAMETER(DeviceExtension);
 }
 
 static SCSI_ADAPTER_CONTROL_STATUS SprdHwAdapterControl(
@@ -909,8 +930,10 @@ static SCSI_ADAPTER_CONTROL_STATUS SprdHwAdapterControl(
             return ScsiAdapterControlSuccess;
         }
         case ScsiStopAdapter:
-            SdWrite32(Dev, SDHCI_SIGNAL_ENABLE, 0);
-            SdWrite32(Dev, SDHCI_INT_ENABLE, 0);
+            if (Dev->SdhciBase != NULL) {
+                SdWrite32(Dev, SDHCI_SIGNAL_ENABLE, 0);
+                SdWrite32(Dev, SDHCI_INT_ENABLE, 0);
+            }
             return ScsiAdapterControlSuccess;
         case ScsiRestartAdapter:
             (VOID)EmmcInitCardFull(Dev);
@@ -922,33 +945,28 @@ static SCSI_ADAPTER_CONTROL_STATUS SprdHwAdapterControl(
 
 ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
 {
-    HW_INITIALIZATION_DATA HwInit;
-    ULONG                  StatusPnp, StatusInt;
+    VIRTUAL_HW_INITIALIZATION_DATA HwInit;
 
     DiagWrite(L"Stage", 1);
 
     SprdZeroMemory(&HwInit, sizeof(HwInit));
-    HwInit.HwInitializationDataSize = sizeof(HW_INITIALIZATION_DATA);
+    HwInit.HwInitializationDataSize = sizeof(VIRTUAL_HW_INITIALIZATION_DATA);
+    HwInit.AdapterInterfaceType     = Internal;
     HwInit.HwInitialize             = SprdHwInitialize;
     HwInit.HwStartIo                = SprdHwStartIo;
-    HwInit.HwInterrupt              = SprdHwInterrupt;
     HwInit.HwFindAdapter            = SprdHwFindAdapter;
     HwInit.HwResetBus               = SprdHwResetBus;
     HwInit.HwAdapterControl         = SprdHwAdapterControl;
+    HwInit.HwFreeAdapterResources   = SprdHwFreeAdapterResources;
+    HwInit.HwProcessServiceRequest  = SprdHwProcessServiceRequest;
+    HwInit.HwCompleteServiceIrp     = SprdHwCompleteServiceIrp;
     HwInit.DeviceExtensionSize      = sizeof(SPRD_EMMC_EXT);
-    HwInit.NumberOfAccessRanges     = 1;
+    HwInit.NumberOfAccessRanges     = 0;
     HwInit.MapBuffers               = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
     HwInit.TaggedQueuing            = FALSE;
     HwInit.AutoRequestSense         = TRUE;
     HwInit.MultipleRequestPerLu     = FALSE;
-    HwInit.NeedPhysicalAddresses    = TRUE;
+    HwInit.VirtualDevice            = TRUE;
 
-    /* ACPI devices on Windows ARM64 enumerate on PNPBus (15) or Internal (0) */
-    HwInit.AdapterInterfaceType = PNPBus;
-    StatusPnp = StorPortInitialize(DriverObject, RegistryPath, &HwInit, NULL);
-
-    HwInit.AdapterInterfaceType = Internal;
-    StatusInt = StorPortInitialize(DriverObject, RegistryPath, &HwInit, NULL);
-
-    return (StatusPnp < StatusInt) ? StatusPnp : StatusInt;
+    return StorPortInitialize(DriverObject, RegistryPath, (PHW_INITIALIZATION_DATA)&HwInit, NULL);
 }

@@ -202,23 +202,17 @@ jobs:
           reg unload HKLM\WINPE_SYS
           if ($LASTEXITCODE -ne 0) { throw "reg unload SYSTEM failed" }
 
-          # Auto-run diskpart + driver status on WinPE boot so user sees eMMC immediately
+          # Auto-run diskpart + compact driver diagnostics on WinPE boot
           $startnetLines = @(
             "@echo off",
             "wpeinit",
-            "echo ========================================",
-            "echo  X6525 WinPE ARM64 (Touch + eMMC Check)",
-            "echo ========================================",
-            "echo.",
-            "echo [1/3] sprdsdhc PnP & Diag:",
-            "pnputil /enum-devices /class SCSIAdapter",
-            "reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdsdhc\Diag 2>nul",
-            "echo.",
-            "echo [2/3] Disks (sprdsdhc.sys):",
-            "echo list disk | diskpart",
-            "echo.",
-            "echo [3/3] Volumes:",
-            "echo list vol | diskpart"
+            "echo === [1] Disks ===",
+            "echo list disk | diskpart | findstr /V /C:""Microsoft DiskPart"" /C:""Copyright"" /C:""On computer"" /C:""DISKPART>""",
+            "echo === [2] Volumes ===",
+            "echo list vol | diskpart | findstr /V /C:""Microsoft DiskPart"" /C:""Copyright"" /C:""On computer"" /C:""DISKPART>""",
+            "echo === [3] sprdsdhc PnP & Diag ===",
+            "pnputil /enum-devices /class SCSIAdapter | findstr /I ""Instance Status Problem Driver""",
+            "reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdsdhc\Diag 2>nul"
           )
           Set-Content -Path "$mnt\Windows\System32\startnet.cmd" -Value ($startnetLines -join "`r`n") -Encoding ASCII
 

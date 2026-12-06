@@ -157,8 +157,9 @@ typedef struct _SPRD_DMA_AREA {
 typedef struct _SPRD_EMMC_EXT {
     PUCHAR                SdhciBase;
     PSPRD_DMA_AREA        DmaArea;
-    STOR_PHYSICAL_ADDRESS DescPhys;
-    STOR_PHYSICAL_ADDRESS BouncePhys;
+    PHYSICAL_ADDRESS      DescPhys;
+    PHYSICAL_ADDRESS      BouncePhys;
+    KSPIN_LOCK            IoLock;
     BOOLEAN               UsePio;
     BOOLEAN               UseAdma64;
     ULONG                 Rca;
