@@ -119,7 +119,7 @@ jobs:
             /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
             /OUT:"C:\drv_out\sprdsdhc\sprdsdhc.sys" `
             "C:\drv_out\sprdsdhc\sprdsdhc.obj" `
-            storport.lib ntoskrnl.lib
+            storport.lib ntoskrnl.lib hal.lib
           if ($LASTEXITCODE -ne 0) { throw "sprdsdhc link failed" }
           Remove-Item "C:\drv_out\sprdsdhc\*.obj" -Force
           Copy-Item "WindowsDrivers\sprdsdhc\sprdsdhc.inf" "C:\drv_out\sprdsdhc\sprdsdhc.inf" -Force
