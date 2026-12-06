@@ -1,0 +1,13 @@
+[Defines]
+  DEC_SPECIFICATION              = 0x0001001A
+  PACKAGE_NAME                   = ums9230Pkg
+  PACKAGE_GUID                   = c4a9230f-6525-4e3a-9c71-8b4d2e019230
+  PACKAGE_VERSION                = 1.0
+
+[Includes]
+  Include
+
+[Guids]
+  gums9230PkgTokenSpaceGuid      = { 0x7b9230a1, 0x6525, 0x4b12, {0xa4, 0x19, 0x5c, 0x2e, 0x7d, 0x30, 0x92, 0x30 } }
+
+[PcdsFixedAtBuild.common]

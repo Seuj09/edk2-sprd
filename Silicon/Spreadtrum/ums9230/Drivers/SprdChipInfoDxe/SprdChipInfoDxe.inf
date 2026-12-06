@@ -1,0 +1,39 @@
+# @file 
+#  UMS512 Chip Information DXE Driver.
+#  Implements EFI_CHIPINFO_PROTOCOL for the Spreadtrum UMS512 platform.
+#
+#  Copyright (c) 2026, hxzbaka. All rights reserved.<BR>
+#
+#  SPDX-License-Identifier: GPL-2.0-only
+#
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = SprdChipInfoDxe
+  FILE_GUID                      = 7A3B5E2D-1C6F-4F8A-B9D0-E5A2C3F1E4B7
+  MODULE_TYPE                    = DXE_DRIVER
+  ENTRY_POINT                    = InitializeSprdChipInfo
+
+[Sources]
+  SprdChipInfoDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  EmbeddedPkg/EmbeddedPkg.dec
+  Silicon/Spreadtrum/SprdPkg/SprdPkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  UefiBootServicesTableLib
+  BaseLib
+  IoLib
+  DebugLib
+
+[Protocols]
+  gEfiChipInfoProtocolGuid
+
+[Guids]
+  gFdtTableGuid
+
+[Depex]
+  TRUE

@@ -1,9 +1,5 @@
-# This is a basic workflow to help you get started with Actions
+name: Build EDK2 UEFI (Infinix Smart 8 / X6525)
 
-name: Build Image
-
-# Controls when the action will run. Triggers the workflow on push or pull request
-# events but only for the main branch
 on:
   push:
     branches: [main]
@@ -11,48 +7,67 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  # This workflow contains a single job called "build"
   build:
-    name: Image Build
-    # The type of runner that the job will run on
+    name: Build X6525 (${{ matrix.mode }})
     runs-on: ubuntu-24.04
 
     strategy:
-      max-parallel: 8
+      fail-fast: false
       matrix:
-        device:
-          - dw99
-          - t610yp
-          - s16b
+        mode:
+          - RELEASE
+          - DEBUG
 
-    # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v4
 
-      - name: Install required packages
+      - name: Install build dependencies
         run: |
-          sudo dpkg --add-architecture i386
-          sudo install -d -m 0755 /etc/apt/keyrings
-          sudo wget -O /etc/apt/keyrings/winehq-archive.key \
-            https://dl.winehq.org/wine-builds/winehq.key
-          sudo chmod 644 /etc/apt/keyrings/winehq-archive.key
-          sudo wget -O /etc/apt/sources.list.d/winehq-noble.sources \
-            https://dl.winehq.org/wine-builds/ubuntu/dists/noble/winehq-noble.sources
           sudo apt-get update
-          sudo apt-get install --install-recommends winehq-stable libsdl2-2.0-0 libsdl2-dev  build-essential uuid-dev clang llvm iasl nasm gcc-aarch64-linux-gnu abootimg python3-pil python3-git gettext libgcc-s1:i386 libstdc++6:i386  -y
+          sudo apt-get install -y \
+            build-essential uuid-dev clang llvm lld iasl nasm \
+            gcc-aarch64-linux-gnu abootimg python-is-python3 \
+            python3-pil python3-git device-tree-compiler \
+            gettext libsdl2-2.0-0 libsdl2-dev
 
-      - name: Build an image for ${{ matrix.device }}
+      - name: Compile UMS9230 ACPI tables with iasl
         run: |
-          ./build.sh --device ${{ matrix.device }}
+          set -e
+          pushd Silicon/Spreadtrum/ums9230/AcpiTables/BuiltIn
+          for tbl in CSRT DBG2 FACS FADT GTDT MADT; do
+            echo "Compiling ${tbl}.asl ..."
+            iasl -p "${tbl}" "${tbl}.asl"
+            ls -lh "${tbl}.aml"
+          done
+          popd
+          pushd Silicon/Spreadtrum/ums9230/AcpiTables/DSDT
+          echo "Compiling dsdt.asl ..."
+          iasl -ve -p DSDT dsdt.asl
+          ls -lh DSDT.aml
+          popd
 
-      - name: Upload a Build Artifact
-        uses: actions/upload-artifact@v7.0.1
-        with: # Artifact name
-          name: ${{ matrix.device }}
-          # A file, directory or wildcard pattern that describes what to upload
-          path: ./workspace/uefi-*-kernel
-          archive: false
+      - name: Build UEFI image for X6525 (${{ matrix.mode }})
+        run: |
+          ./build.sh --device x6525 --release ${{ matrix.mode }}
+
+      - name: Pack Android Boot Header v4 image (boot-x6525.img)
+        run: |
+          mkdir -p out
+          cp workspace/uefi-x6525-kernel "out/uefi-x6525-${{ matrix.mode }}-kernel"
+          python3 tools/mkbootimg.py \
+            --header_version 4 \
+            --kernel workspace/uefi-x6525-kernel \
+            --os_version 13.0.0 \
+            --os_patch_level 2024-05 \
+            -o "out/boot-x6525-${{ matrix.mode }}.img"
+          ls -lh out/
+
+      - name: Upload X6525 UEFI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: edk2-x6525-${{ matrix.mode }}
+          path: |
+            out/boot-x6525-${{ matrix.mode }}.img
+            out/uefi-x6525-${{ matrix.mode }}-kernel
