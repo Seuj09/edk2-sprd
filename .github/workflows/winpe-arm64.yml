@@ -1,0 +1,131 @@
+name: Build WinPE ARM64 (X6525 WINESP)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-winpe:
+    runs-on: windows-latest
+    steps:
+      - name: Download Windows 11 22H2 ADK & WinPE Add-on
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\adk | Out-Null
+          Write-Host "Downloading adksetup.exe (22H2)..."
+          curl.exe -fsSL -o C:\adk\adksetup.exe "https://go.microsoft.com/fwlink/?linkid=2196127"
+          Write-Host "Downloading adkwinpesetup.exe (22H2)..."
+          curl.exe -fsSL -o C:\adk\adkwinpesetup.exe "https://go.microsoft.com/fwlink/?linkid=2196224"
+
+      - name: Install Deployment Tools & WinPE Add-on
+        shell: pwsh
+        run: |
+          Write-Host "Installing ADK Deployment Tools..."
+          $p1 = Start-Process -FilePath C:\adk\adksetup.exe -ArgumentList "/quiet","/norestart","/ceip","off","/features","OptionId.DeploymentTools" -Wait -PassThru
+          Write-Host "adksetup exit code: $($p1.ExitCode)"
+          if ($p1.ExitCode -ne 0 -and $p1.ExitCode -ne 3010) { exit $p1.ExitCode }
+
+          Write-Host "Installing Windows PE Add-on..."
+          $p2 = Start-Process -FilePath C:\adk\adkwinpesetup.exe -ArgumentList "/quiet","/norestart","/ceip","off","/features","OptionId.WindowsPreinstallationEnvironment" -Wait -PassThru
+          Write-Host "adkwinpesetup exit code: $($p2.ExitCode)"
+          if ($p2.ExitCode -ne 0 -and $p2.ExitCode -ne 3010) { exit $p2.ExitCode }
+
+      - name: Stage ARM64 WinPE & configure CrashControl + BCD
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $winpeRoot = "C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Windows Preinstallation Environment\arm64"
+          if (-not (Test-Path "$winpeRoot\en-us\winpe.wim")) {
+            throw "ARM64 winpe.wim not found under $winpeRoot"
+          }
+
+          $stage = "C:\winesp"
+          New-Item -ItemType Directory -Force -Path "$stage\EFI\Boot", "$stage\EFI\Microsoft\Boot\Fonts", "$stage\EFI\Microsoft\Boot\Resources", "$stage\boot", "$stage\sources" | Out-Null
+
+          Copy-Item "$winpeRoot\Media\EFI\Boot\bootaa64.efi" "$stage\EFI\Boot\bootaa64.efi" -Force
+          Copy-Item "$winpeRoot\Media\EFI\Boot\bootaa64.efi" "$stage\EFI\Microsoft\Boot\bootmgfw.efi" -Force
+          Copy-Item "$winpeRoot\Media\Boot\boot.sdi" "$stage\boot\boot.sdi" -Force
+          Copy-Item "$winpeRoot\Media\EFI\Microsoft\Boot\Fonts\*" "$stage\EFI\Microsoft\Boot\Fonts\" -Force
+          if (Test-Path "$winpeRoot\Media\EFI\Microsoft\Boot\Resources") {
+            Copy-Item "$winpeRoot\Media\EFI\Microsoft\Boot\Resources\*" "$stage\EFI\Microsoft\Boot\Resources\" -Recurse -Force
+          }
+          Copy-Item "$winpeRoot\en-us\winpe.wim" "$stage\sources\boot.wim" -Force
+          attrib -R "$stage\sources\boot.wim"
+
+          # Mount boot.wim to disable AutoReboot and enable BSOD DisplayParameters
+          $mnt = "C:\winpe_mnt"
+          New-Item -ItemType Directory -Force -Path $mnt | Out-Null
+          dism /Mount-Image /ImageFile:"$stage\sources\boot.wim" /Index:1 /MountDir:"$mnt"
+          if ($LASTEXITCODE -ne 0) { throw "dism Mount-Image failed" }
+
+          reg load HKLM\WINPE_SYS "$mnt\Windows\System32\config\SYSTEM"
+          if ($LASTEXITCODE -ne 0) { throw "reg load failed" }
+          reg add "HKLM\WINPE_SYS\ControlSet001\Control\CrashControl" /v AutoReboot /t REG_DWORD /d 0 /f
+          reg add "HKLM\WINPE_SYS\ControlSet001\Control\CrashControl" /v DisplayParameters /t REG_DWORD /d 1 /f
+          reg unload HKLM\WINPE_SYS
+          if ($LASTEXITCODE -ne 0) { throw "reg unload failed" }
+
+          dism /Unmount-Image /MountDir:"$mnt" /Commit
+          if ($LASTEXITCODE -ne 0) { throw "dism Unmount-Image failed" }
+
+          # Build clean ARM64 UEFI BCD store for UMS9230 (X6525)
+          $bcd = "$stage\EFI\Microsoft\Boot\BCD"
+          if (Test-Path $bcd) { Remove-Item $bcd -Force }
+
+          bcdedit /createstore $bcd
+          bcdedit /store $bcd /create '{bootmgr}' /d "Windows Boot Manager"
+          bcdedit /store $bcd /set '{bootmgr}' device boot
+          bcdedit /store $bcd /set '{bootmgr}' path \EFI\Boot\bootaa64.efi
+          bcdedit /store $bcd /set '{bootmgr}' locale en-US
+          bcdedit /store $bcd /set '{bootmgr}' timeout 3
+          bcdedit /store $bcd /set '{bootmgr}' displaybootmenu no
+          bcdedit /store $bcd /set '{bootmgr}' nointegritychecks on
+          bcdedit /store $bcd /set '{bootmgr}' testsigning on
+
+          bcdedit /store $bcd /create '{ramdiskoptions}' /d "Ramdisk Options"
+          bcdedit /store $bcd /set '{ramdiskoptions}' ramdisksdidevice boot
+          bcdedit /store $bcd /set '{ramdiskoptions}' ramdisksdipath \boot\boot.sdi
+
+          $out = bcdedit /store $bcd /create /d "WinPE ARM64 (X6525 numproc=1)" /application osloader
+          $guid = ($out | Select-String -Pattern '\{[0-9a-fA-F-]+\}').Matches[0].Value
+          Write-Host "Created OSLoader GUID: $guid"
+
+          bcdedit /store $bcd /set $guid device "ramdisk=[boot]\sources\boot.wim,{ramdiskoptions}"
+          bcdedit /store $bcd /set $guid osdevice "ramdisk=[boot]\sources\boot.wim,{ramdiskoptions}"
+          bcdedit /store $bcd /set $guid path \windows\system32\boot\winload.efi
+          bcdedit /store $bcd /set $guid systemroot \windows
+          bcdedit /store $bcd /set $guid locale en-US
+          bcdedit /store $bcd /set $guid winpe yes
+          bcdedit /store $bcd /set $guid detecthal yes
+          bcdedit /store $bcd /set $guid numproc 1
+          bcdedit /store $bcd /set $guid testsigning on
+          bcdedit /store $bcd /set $guid nointegritychecks on
+          bcdedit /store $bcd /set $guid bootstatuspolicy IgnoreAllFailures
+          bcdedit /store $bcd /set $guid recoveryenabled no
+          bcdedit /store $bcd /set $guid highestmode yes
+          bcdedit /store $bcd /set $guid graphicsmodedisabled no
+          bcdedit /store $bcd /set $guid sos yes
+
+          bcdedit /store $bcd /set '{bootmgr}' default $guid
+          bcdedit /store $bcd /set '{bootmgr}' displayorder $guid
+
+          Write-Host "=== Final BCD ==="
+          bcdedit /store $bcd /enum all /v
+
+          $totalBytes = (Get-ChildItem -Recurse -File $stage | Measure-Object -Property Length -Sum).Sum
+          $totalMB = [math]::Round($totalBytes / 1MB, 1)
+          Write-Host "Total WINESP payload size: $totalMB MiB (partition limit: 500 MiB)"
+          if ($totalBytes -gt 490MB) {
+            throw "WINESP payload ($totalMB MiB) exceeds 490 MiB safe limit!"
+          }
+
+          # Pack as tar so Linux/Android extracts cleanly with preserved paths
+          New-Item -ItemType Directory -Force -Path C:\out | Out-Null
+          tar.exe -cf C:\out\x6525-winpe-arm64.tar -C $stage .
+          Get-Item C:\out\x6525-winpe-arm64.tar
+
+      - name: Upload X6525 WinPE ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: x6525-winpe-arm64
+          path: C:\out\x6525-winpe-arm64.tar
+          retention-days: 7
