@@ -56,9 +56,13 @@ jobs:
         run: |
           mkdir -p out
           cp workspace/uefi-x6525-kernel "out/uefi-x6525-${{ matrix.mode }}-kernel"
+          # Stock X6525 U-Boot expects a non-empty ramdisk in header v4 boot.img
+          printf '' | cpio -o -H newc 2>/dev/null | gzip -9 > out/dummy-initramfs
           python3 tools/mkbootimg.py \
             --header_version 4 \
             --kernel workspace/uefi-x6525-kernel \
+            --ramdisk out/dummy-initramfs \
+            --cmdline "console=ttyS1,115200n8" \
             --os_version 13.0.0 \
             --os_patch_level 2024-05 \
             -o "out/boot-x6525-${{ matrix.mode }}.img"

@@ -156,12 +156,35 @@ STATIC EFI_STATUS PmicEicDirectionInput (UINT32 Eic) {
   return PmicEicRequest (Eic);
 }
 
+/* SC2730 PMIC Watchdog (disarm bootloader-armed watchdog) */
+#define PMIC_WDG_CTRL       0x08U
+#define PMIC_WDG_LOCK       0x20U
+#define PMIC_WDG_UNLOCK_KEY 0xE551U
+#define PMIC_WDG_ARMED_MASK (BIT1 | BIT3)
+
+STATIC VOID SprdDisarmPmicWatchdog (VOID) {
+  STATIC CONST UINT16 WdgBases[2] = { 0x40U, 0x80U };
+  UINTN i;
+
+  for (i = 0; i < 2; i++) {
+    UINT16 Ctrl = AdiRead ((UINT16)(WdgBases[i] + PMIC_WDG_CTRL));
+    if (Ctrl & PMIC_WDG_ARMED_MASK) {
+      AdiWrite ((UINT16)(WdgBases[i] + PMIC_WDG_LOCK), PMIC_WDG_UNLOCK_KEY);
+      AdiWrite ((UINT16)(WdgBases[i] + PMIC_WDG_CTRL), (UINT16)(Ctrl & ~PMIC_WDG_ARMED_MASK));
+      AdiWrite ((UINT16)(WdgBases[i] + PMIC_WDG_LOCK), (UINT16)(~PMIC_WDG_UNLOCK_KEY));
+      DEBUG ((DEBUG_INFO, "[SprdGpioDxe] Disarmed SC2730 PMIC watchdog @0x%02x (was 0x%04x)\n", WdgBases[i], Ctrl));
+    }
+  }
+}
+
 STATIC VOID SprdGpioInit (VOID) {
   UINT32 Index;
   UINT16 Mask, NewMask;
 
   MmioWrite32 (AON_APB_BASE + AON_APB_EB2 + AON_APB_SET_OFFSET, AON_ADI_EB | AON_EIC_EB);
   MmioWrite32 (AON_APB_BASE + AON_APB_RTC_EB0 + AON_APB_SET_OFFSET, AON_EIC_RTC_EB | AON_EIC_RTCDV5_EB);
+
+  SprdDisarmPmicWatchdog ();
 
   for (Index = 0; Index < EIC_BANK_NUM; Index++) {
     MmioOr32 (mEicBankBase[Index] + EIC_DBNC_DMSK, 0xFFU);
