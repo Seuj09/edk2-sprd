@@ -12,20 +12,12 @@
 EFI_STATUS
 SprdClockInit (VOID)
 {
-  UINT32 Val;
+  // Enable AP_APB eMMC gate (0x20000000 + 0x00, set alias +0x1000)
+  MmioWrite32 (AP_AHB_GATE_BASE + AP_AHB_EMMC_EB_OFFSET + 0x1000, AP_AHB_EMMC_EB_BIT);
+  MicroSecondDelay (1000);
 
-  // Enable AHB gate for eMMC module
-  Val = MmioRead32 (AP_AHB_GATE_BASE + AP_AHB_EMMC_EB_OFFSET);
-  if (!(Val & AP_AHB_EMMC_EB_BIT)) {
-    Val |= AP_AHB_EMMC_EB_BIT;
-    MmioWrite32 (AP_AHB_GATE_BASE + AP_AHB_EMMC_EB_OFFSET, Val);
-    MicroSecondDelay (1000);
-  }
-
-  // Enable eMMC 2x and 1x clocks in AON gate
-  Val = MmioRead32 (AON_GATE_BASE + AON_GATE_EMMC_CLK_OFFSET);
-  Val |= AON_GATE_EMMC_2X_EN | AON_GATE_EMMC_1X_EN;
-  MmioWrite32 (AON_GATE_BASE + AON_GATE_EMMC_CLK_OFFSET, Val);
+  // Enable eMMC 2x and 1x clocks in AON_APB gate (0x64000000 + 0x13c, set alias +0x1000)
+  MmioWrite32 (AON_GATE_BASE + AON_GATE_EMMC_CLK_OFFSET + 0x1000, AON_GATE_EMMC_2X_EN | AON_GATE_EMMC_1X_EN);
   MicroSecondDelay (1000);
 
   return EFI_SUCCESS;
@@ -37,6 +29,15 @@ SprdSdhciReset (UINT8 Mask)
   UINT32 Timeout;
   UINT8  Val;
 
+  /*
+   * Spreadtrum sdhci-r11 uses BIT(3) of SDHCI_SOFTWARE_RESET as
+   * SDHCI_HW_RESET_CARD (1 = normal work, 0 = hardware reset).
+   * Always preserve BIT(3) when writing software reset!
+   */
+  Val = MmioRead8 (SDHCI_BASE + SDHCI_SOFTWARE_RESET);
+  if (Val & SDHCI_HW_RESET_CARD) {
+    Mask |= SDHCI_HW_RESET_CARD;
+  }
   MmioWrite8 (SDHCI_BASE + SDHCI_SOFTWARE_RESET, Mask);
 
   for (Timeout = 0; Timeout < 100; Timeout++) {
