@@ -202,17 +202,17 @@ jobs:
           reg unload HKLM\WINPE_SYS
           if ($LASTEXITCODE -ne 0) { throw "reg unload SYSTEM failed" }
 
-          # Auto-run diskpart + compact driver diagnostics on WinPE boot
+          # Auto-run diskpart + WinPE-native diagnostics (no findstr in WinPE!)
           $startnetLines = @(
             "@echo off",
             "wpeinit",
             "echo === [1] Disks ===",
-            "echo list disk | diskpart | findstr /V /C:""Microsoft DiskPart"" /C:""Copyright"" /C:""On computer"" /C:""DISKPART>""",
-            "echo === [2] Volumes ===",
-            "echo list vol | diskpart | findstr /V /C:""Microsoft DiskPart"" /C:""Copyright"" /C:""On computer"" /C:""DISKPART>""",
-            "echo === [3] sprdsdhc PnP & Diag ===",
-            "pnputil /enum-devices /class SCSIAdapter | findstr /I ""Instance Status Problem Driver""",
-            "reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdsdhc\Diag 2>nul"
+            "echo list disk | diskpart",
+            "echo === [2] SCSIAdapter ===",
+            "pnputil /enum-devices /class SCSIAdapter",
+            "echo === [3] sprdsdhc Diag ===",
+            "reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdsdhc\Diag",
+            "for %%d in (C D E F) do if exist %%d:\EMMC_OK.TXT echo *** EMMC MOUNTED ON %%d: ***"
           )
           Set-Content -Path "$mnt\Windows\System32\startnet.cmd" -Value ($startnetLines -join "`r`n") -Encoding ASCII
 
