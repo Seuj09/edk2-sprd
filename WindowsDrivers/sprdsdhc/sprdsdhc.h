@@ -8,6 +8,7 @@
 #ifndef _SPRDSDHC_H_
 #define _SPRDSDHC_H_
 
+#include <ntddk.h>
 #include <storport.h>
 #include <scsi.h>
 

@@ -86,7 +86,7 @@ jobs:
 
           $commonCl = @(
             "/nologo", "/c", "/O2", "/W3", "/WX-", "/GS-", "/kernel",
-            "/D_ARM64_", "/DARM64", "/D_WIN64", "/D_KERNEL_MODE", "/DNDIS_WDM=1",
+            "/D_ARM64_", "/DARM64", "/D_WIN64", "/DNDIS_WDM=1",
             "/DNTDDI_VERSION=0x0A00000C", "/D_WIN32_WINNT=0x0A00",
             "/I$incKm", "/I$incShared", "/I$incKmCrt", "/I$incUm", "/I$vcInc"
           )
