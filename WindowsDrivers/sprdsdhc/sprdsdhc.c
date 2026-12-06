@@ -796,6 +796,8 @@ static ULONG SprdHwFindAdapter(
     ConfigInfo->MapBuffers                  = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
     ConfigInfo->SynchronizationModel        = StorSynchronizeFullDuplex;
     ConfigInfo->SrbType                     = SRB_TYPE_SCSI_REQUEST_BLOCK;
+    ConfigInfo->MaxIOsPerLun                = 1;
+    ConfigInfo->MaxNumberOfIO               = 1;
 
     SprdEnableClocks();
 
@@ -946,11 +948,13 @@ static SCSI_ADAPTER_CONTROL_STATUS SprdHwAdapterControl(
 ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
 {
     VIRTUAL_HW_INITIALIZATION_DATA HwInit;
+    ULONG                          TrySizes[3];
+    ULONG                          Status = (ULONG)STATUS_UNSUCCESSFUL;
+    ULONG                          i;
 
     DiagWrite(L"Stage", 1);
 
     SprdZeroMemory(&HwInit, sizeof(HwInit));
-    HwInit.HwInitializationDataSize = sizeof(VIRTUAL_HW_INITIALIZATION_DATA);
     HwInit.AdapterInterfaceType     = Internal;
     HwInit.HwInitialize             = SprdHwInitialize;
     HwInit.HwStartIo                = SprdHwStartIo;
@@ -963,9 +967,29 @@ ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
     HwInit.DeviceExtensionSize      = sizeof(SPRD_EMMC_EXT);
     HwInit.NumberOfAccessRanges     = 0;
     HwInit.MapBuffers               = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
-    HwInit.TaggedQueuing            = FALSE;
+    /* Virtual Storport REQUIRES TaggedQueuing, AutoRequestSense, MultipleRequestPerLu = TRUE */
+    HwInit.TaggedQueuing            = TRUE;
     HwInit.AutoRequestSense         = TRUE;
-    HwInit.MultipleRequestPerLu     = FALSE;
+    HwInit.MultipleRequestPerLu     = TRUE;
+    HwInit.ReceiveEvent             = FALSE;
 
-    return StorPortInitialize(DriverObject, RegistryPath, (PHW_INITIALIZATION_DATA)&HwInit, NULL);
+    /* Try WDK 26100 full size first, then Win10/11 22H2 compatible sizes on STATUS_REVISION_MISMATCH */
+    TrySizes[0] = (ULONG)sizeof(VIRTUAL_HW_INITIALIZATION_DATA);
+    TrySizes[1] = (ULONG)(FIELD_OFFSET(VIRTUAL_HW_INITIALIZATION_DATA, HwCleanupTracing) + sizeof(PVOID));
+    TrySizes[2] = (ULONG)(FIELD_OFFSET(VIRTUAL_HW_INITIALIZATION_DATA, HwCompleteServiceIrp) + sizeof(PVOID));
+
+    for (i = 0; i < 3; i++) {
+        HwInit.HwInitializationDataSize = TrySizes[i];
+        Status = StorPortInitialize(DriverObject, RegistryPath, (PHW_INITIALIZATION_DATA)&HwInit, NULL);
+        DiagWrite(L"InitSize", TrySizes[i]);
+        DiagWrite(L"InitStatus", Status);
+        if (Status == 0) {
+            break;
+        }
+        if (Status != (ULONG)STATUS_REVISION_MISMATCH) {
+            break;
+        }
+    }
+
+    return Status;
 }
