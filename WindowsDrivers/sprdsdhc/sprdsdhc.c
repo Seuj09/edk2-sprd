@@ -966,7 +966,6 @@ ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
     HwInit.TaggedQueuing            = FALSE;
     HwInit.AutoRequestSense         = TRUE;
     HwInit.MultipleRequestPerLu     = FALSE;
-    HwInit.VirtualDevice            = TRUE;
 
     return StorPortInitialize(DriverObject, RegistryPath, (PHW_INITIALIZATION_DATA)&HwInit, NULL);
 }
