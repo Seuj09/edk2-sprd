@@ -1,4 +1,4 @@
-name: Build WinPE ARM64 (X6525 WINESP)
+name: Build WinPE ARM64 + X6525 Drivers (WINESP)
 
 on:
   workflow_dispatch:
@@ -7,37 +7,169 @@ jobs:
   build-winpe:
     runs-on: windows-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure MSVC ARM64 cross-compiler is installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath  = & $vswhere -latest -property installationPath
+          Write-Host "VS Path: $vsPath"
+          $clArm64 = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clArm64) {
+            Write-Host "Installing MSVC ARM64 build tools..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $p = Start-Process -FilePath $installer -ArgumentList "modify","--installPath",$vsPath,"--add","Microsoft.VisualStudio.Component.VC.Tools.ARM64","--quiet","--norestart","--nocache" -Wait -PassThru
+            Write-Host "vs_installer exit code: $($p.ExitCode)"
+            $clArm64 = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" | Select-Object -First 1
+          }
+          if (-not $clArm64) { throw "Failed to locate Hostx64\arm64\cl.exe" }
+          Write-Host "Found ARM64 cl.exe: $($clArm64.FullName)"
+          "CL_DIR=$($clArm64.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Download WDK & SDK ARM64 NuGet packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "10.0.26100.6584"
+          New-Item -ItemType Directory -Force -Path C:\wdk\pkgs | Out-Null
+          $pkgs = @(
+            "microsoft.windows.wdk.arm64",
+            "microsoft.windows.wdk.x64",
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.arm64"
+          )
+          foreach ($pkg in $pkgs) {
+            $zip = "C:\wdk\pkgs\$pkg.zip"
+            $dst = "C:\wdk\$pkg"
+            $url = "https://api.nuget.org/v3-flatcontainer/$pkg/$ver/$pkg.$ver.nupkg"
+            Write-Host "Downloading $url ..."
+            curl.exe -fsSL -o $zip $url
+            Expand-Archive -Path $zip -DestinationPath $dst -Force
+          }
+
+      - name: Build & test-sign td4160hid.sys and sprdsdhc.sys (ARM64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cl   = "$env:CL_DIR\cl.exe"
+          $link = "$env:CL_DIR\link.exe"
+          $vcRoot = Split-Path (Split-Path (Split-Path $env:CL_DIR))
+          $vcInc  = "$vcRoot\include"
+          $vcLib  = "$vcRoot\lib\arm64"
+
+          $wdkRoot = "C:\wdk\microsoft.windows.wdk.arm64\c"
+          $sdkRoot = "C:\wdk\microsoft.windows.sdk.cpp\c"
+          $sdkArm  = "C:\wdk\microsoft.windows.sdk.cpp.arm64\c"
+          $wdkX64  = "C:\wdk\microsoft.windows.wdk.x64\c"
+
+          $incKm     = (Get-ChildItem "$wdkRoot\Include\*\km"     | Select-Object -First 1).FullName
+          $incKmCrt  = (Get-ChildItem "$wdkRoot\Include\*\km\crt" | Select-Object -First 1).FullName
+          $incShared = (Get-ChildItem "$sdkRoot\Include\*\shared" | Select-Object -First 1).FullName
+          $incUm     = (Get-ChildItem "$sdkRoot\Include\*\um"     | Select-Object -First 1).FullName
+          $libKm     = (Get-ChildItem "$wdkRoot\Lib\*\km\arm64"   | Select-Object -First 1).FullName
+
+          Write-Host "WDK km inc:     $incKm"
+          Write-Host "SDK shared inc: $incShared"
+          Write-Host "WDK km lib:     $libKm"
+
+          New-Item -ItemType Directory -Force -Path C:\drv_out\td4160hid, C:\drv_out\sprdsdhc | Out-Null
+
+          # Generate Win32-compatible HDL firmware source from our verified UEFI HdlFirmware01.c
+          $fwSrc = Get-Content -Raw "Silicon\Spreadtrum\ums9230\Drivers\SprdTd4160TouchDxe\HdlFirmware01.c"
+          $fwSrc = $fwSrc -replace '#include <Uefi\.h>', '#include <ntddk.h>'
+          $fwSrc = $fwSrc -replace 'CONST UINT8', 'const UCHAR'
+          $fwSrc = $fwSrc -replace 'CONST UINTN', 'const SIZE_T'
+          Set-Content -Path "WindowsDrivers\td4160hid\hdl_fw.c" -Value $fwSrc -NoNewline
+
+          $commonCl = @(
+            "/nologo", "/c", "/O2", "/W3", "/WX-", "/GS-", "/kernel",
+            "/D_ARM64_", "/DARM64", "/D_WIN64", "/D_KERNEL_MODE", "/DNDIS_WDM=1",
+            "/DNTDDI_VERSION=0x0A00000C", "/D_WIN32_WINNT=0x0A00",
+            "/I$incKm", "/I$incShared", "/I$incKmCrt", "/I$incUm", "/I$vcInc"
+          )
+
+          # --- Build td4160hid.sys (WDM HID Minidriver) ---
+          Write-Host "Compiling td4160hid.sys..."
+          & $cl @commonCl "/IWindowsDrivers\td4160hid" "/FoC:\drv_out\td4160hid\" `
+            "WindowsDrivers\td4160hid\td4160hid.c" `
+            "WindowsDrivers\td4160hid\hdl_fw.c"
+          if ($LASTEXITCODE -ne 0) { throw "td4160hid compile failed" }
+
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /MACHINE:ARM64 /NODEFAULTLIB `
+            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE /INTEGRITYCHECK:NO `
+            /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
+            /OUT:"C:\drv_out\td4160hid\td4160hid.sys" `
+            "C:\drv_out\td4160hid\td4160hid.obj" "C:\drv_out\td4160hid\hdl_fw.obj" `
+            hidclass.lib ntoskrnl.lib hal.lib
+          if ($LASTEXITCODE -ne 0) { throw "td4160hid link failed" }
+          Remove-Item "C:\drv_out\td4160hid\*.obj" -Force
+          Copy-Item "WindowsDrivers\td4160hid\td4160hid.inf" "C:\drv_out\td4160hid\td4160hid.inf" -Force
+
+          # --- Build sprdsdhc.sys (Storport Miniport) ---
+          Write-Host "Compiling sprdsdhc.sys..."
+          & $cl @commonCl "/IWindowsDrivers\sprdsdhc" "/FoC:\drv_out\sprdsdhc\" `
+            "WindowsDrivers\sprdsdhc\sprdsdhc.c"
+          if ($LASTEXITCODE -ne 0) { throw "sprdsdhc compile failed" }
+
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /MACHINE:ARM64 /NODEFAULTLIB `
+            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE /INTEGRITYCHECK:NO `
+            /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
+            /OUT:"C:\drv_out\sprdsdhc\sprdsdhc.sys" `
+            "C:\drv_out\sprdsdhc\sprdsdhc.obj" `
+            storport.lib
+          if ($LASTEXITCODE -ne 0) { throw "sprdsdhc link failed" }
+          Remove-Item "C:\drv_out\sprdsdhc\*.obj" -Force
+          Copy-Item "WindowsDrivers\sprdsdhc\sprdsdhc.inf" "C:\drv_out\sprdsdhc\sprdsdhc.inf" -Force
+
+          # --- Generate catalogs & test-sign ---
+          $inf2cat = Get-ChildItem "$wdkX64\bin" -Recurse -Filter "inf2cat.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          Write-Host "Inf2Cat:  $($inf2cat.FullName)"
+          Write-Host "SignTool: $($signtool.FullName)"
+
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=X6525 WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256
+          Export-Certificate -Cert $cert -FilePath "C:\drv_out\x6525-test.cer" -Force | Out-Null
+
+          foreach ($d in @("td4160hid", "sprdsdhc")) {
+            $dir = "C:\drv_out\$d"
+            if ($inf2cat) {
+              & $inf2cat.FullName "/driver:$dir" "/os:10_VB_ARM64"
+              if ($LASTEXITCODE -ne 0) {
+                Write-Host "Inf2Cat warning (non-fatal with /ForceUnsigned): $LASTEXITCODE"
+              }
+            }
+            if ($signtool) {
+              Get-ChildItem "$dir\*.sys","$dir\*.cat" -ErrorAction SilentlyContinue | ForEach-Object {
+                & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint $_.FullName
+                if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($_.FullName)" }
+              }
+            }
+            Get-ChildItem $dir
+          }
+
       - name: Download Windows 11 22H2 ADK & WinPE Add-on
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path C:\adk | Out-Null
-          Write-Host "Downloading adksetup.exe (22H2)..."
           curl.exe -fsSL -o C:\adk\adksetup.exe "https://go.microsoft.com/fwlink/?linkid=2196127"
-          Write-Host "Downloading adkwinpesetup.exe (22H2)..."
           curl.exe -fsSL -o C:\adk\adkwinpesetup.exe "https://go.microsoft.com/fwlink/?linkid=2196224"
 
       - name: Install Deployment Tools & WinPE Add-on
         shell: pwsh
         run: |
-          Write-Host "Installing ADK Deployment Tools..."
           $p1 = Start-Process -FilePath C:\adk\adksetup.exe -ArgumentList "/quiet","/norestart","/ceip","off","/features","OptionId.DeploymentTools" -Wait -PassThru
-          Write-Host "adksetup exit code: $($p1.ExitCode)"
           if ($p1.ExitCode -ne 0 -and $p1.ExitCode -ne 3010) { exit $p1.ExitCode }
-
-          Write-Host "Installing Windows PE Add-on..."
           $p2 = Start-Process -FilePath C:\adk\adkwinpesetup.exe -ArgumentList "/quiet","/norestart","/ceip","off","/features","OptionId.WindowsPreinstallationEnvironment" -Wait -PassThru
-          Write-Host "adkwinpesetup exit code: $($p2.ExitCode)"
           if ($p2.ExitCode -ne 0 -and $p2.ExitCode -ne 3010) { exit $p2.ExitCode }
 
-      - name: Stage ARM64 WinPE & configure CrashControl + BCD
+      - name: Stage ARM64 WinPE, inject drivers & configure CrashControl + BCD
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $winpeRoot = "C:\Program Files (x86)\Windows Kits\10\Assessment and Deployment Kit\Windows Preinstallation Environment\arm64"
-          if (-not (Test-Path "$winpeRoot\en-us\winpe.wim")) {
-            throw "ARM64 winpe.wim not found under $winpeRoot"
-          }
-
           $stage = "C:\winesp"
           New-Item -ItemType Directory -Force -Path "$stage\EFI\Boot", "$stage\EFI\Microsoft\Boot\Fonts", "$stage\EFI\Microsoft\Boot\Resources", "$stage\boot", "$stage\sources" | Out-Null
 
@@ -51,18 +183,42 @@ jobs:
           Copy-Item "$winpeRoot\en-us\winpe.wim" "$stage\sources\boot.wim" -Force
           attrib -R "$stage\sources\boot.wim"
 
-          # Mount boot.wim to disable AutoReboot and enable BSOD DisplayParameters
           $mnt = "C:\winpe_mnt"
           New-Item -ItemType Directory -Force -Path $mnt | Out-Null
           dism /Mount-Image /ImageFile:"$stage\sources\boot.wim" /Index:1 /MountDir:"$mnt"
           if ($LASTEXITCODE -ne 0) { throw "dism Mount-Image failed" }
 
+          # Inject our freshly built ARM64 eMMC + Touch drivers
+          dism /Image:"$mnt" /Add-Driver /Driver:"C:\drv_out\sprdsdhc\sprdsdhc.inf" /ForceUnsigned
+          if ($LASTEXITCODE -ne 0) { throw "Add-Driver sprdsdhc failed" }
+          dism /Image:"$mnt" /Add-Driver /Driver:"C:\drv_out\td4160hid\td4160hid.inf" /ForceUnsigned
+          if ($LASTEXITCODE -ne 0) { throw "Add-Driver td4160hid failed" }
+
+          # CrashControl + test cert trust
           reg load HKLM\WINPE_SYS "$mnt\Windows\System32\config\SYSTEM"
-          if ($LASTEXITCODE -ne 0) { throw "reg load failed" }
+          if ($LASTEXITCODE -ne 0) { throw "reg load SYSTEM failed" }
           reg add "HKLM\WINPE_SYS\ControlSet001\Control\CrashControl" /v AutoReboot /t REG_DWORD /d 0 /f
           reg add "HKLM\WINPE_SYS\ControlSet001\Control\CrashControl" /v DisplayParameters /t REG_DWORD /d 1 /f
           reg unload HKLM\WINPE_SYS
-          if ($LASTEXITCODE -ne 0) { throw "reg unload failed" }
+          if ($LASTEXITCODE -ne 0) { throw "reg unload SYSTEM failed" }
+
+          # Auto-run diskpart + driver status on WinPE boot so user sees eMMC immediately
+          $startnetLines = @(
+            "@echo off",
+            "wpeinit",
+            "echo ========================================",
+            "echo  X6525 WinPE ARM64 (Touch + eMMC Check)",
+            "echo ========================================",
+            "echo.",
+            "echo [1/2] Disks (sprdsdhc.sys):",
+            "echo list disk | diskpart",
+            "echo.",
+            "echo [2/2] Volumes:",
+            "echo list vol | diskpart",
+            "echo.",
+            "echo Tap screen to test td4160hid.sys touch!"
+          )
+          Set-Content -Path "$mnt\Windows\System32\startnet.cmd" -Value ($startnetLines -join "`r`n") -Encoding ASCII
 
           dism /Unmount-Image /MountDir:"$mnt" /Commit
           if ($LASTEXITCODE -ne 0) { throw "dism Unmount-Image failed" }
@@ -87,7 +243,6 @@ jobs:
 
           $out = bcdedit /store $bcd /create /d "WinPE ARM64 (X6525 numproc=1)" /application osloader
           $guid = ($out | Select-String -Pattern '\{[0-9a-fA-F-]+\}').Matches[0].Value
-          Write-Host "Created OSLoader GUID: $guid"
 
           bcdedit /store $bcd /set $guid device "ramdisk=[boot]\sources\boot.wim,{ramdiskoptions}"
           bcdedit /store $bcd /set $guid osdevice "ramdisk=[boot]\sources\boot.wim,{ramdiskoptions}"
@@ -108,9 +263,6 @@ jobs:
           bcdedit /store $bcd /set '{bootmgr}' default $guid
           bcdedit /store $bcd /set '{bootmgr}' displayorder $guid
 
-          Write-Host "=== Final BCD ==="
-          bcdedit /store $bcd /enum all /v
-
           $totalBytes = (Get-ChildItem -Recurse -File $stage | Measure-Object -Property Length -Sum).Sum
           $totalMB = [math]::Round($totalBytes / 1MB, 1)
           Write-Host "Total WINESP payload size: $totalMB MiB (partition limit: 500 MiB)"
@@ -118,14 +270,16 @@ jobs:
             throw "WINESP payload ($totalMB MiB) exceeds 490 MiB safe limit!"
           }
 
-          # Pack as tar so Linux/Android extracts cleanly with preserved paths
           New-Item -ItemType Directory -Force -Path C:\out | Out-Null
           tar.exe -cf C:\out\x6525-winpe-arm64.tar -C $stage .
           Get-Item C:\out\x6525-winpe-arm64.tar
 
-      - name: Upload X6525 WinPE ARM64 artifact
+      - name: Upload X6525 WinPE ARM64 + Drivers artifacts
         uses: actions/upload-artifact@v4
         with:
           name: x6525-winpe-arm64
-          path: C:\out\x6525-winpe-arm64.tar
+          path: |
+            C:\out\x6525-winpe-arm64.tar
+            C:\drv_out\td4160hid
+            C:\drv_out\sprdsdhc
           retention-days: 7

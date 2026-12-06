@@ -33,7 +33,7 @@ Device (EMMC)
     Name (_CRS, ResourceTemplate ()
     {
         Memory32Fixed (ReadWrite, 0x201D0000, 0x00001000)
-        Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) { 0x2A }
+        Interrupt (ResourceConsumer, Level, ActiveHigh, Exclusive) { 0x4A }
     })
 
     /* Verified against live X6525 /proc/device-tree/soc/ap-apb/sdio@201d0000 and ums9230-clk.c */

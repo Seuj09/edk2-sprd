@@ -1,0 +1,49 @@
+;
+; td4160hid.inf - OmniVision TD4160 SPI3 HID Touchscreen for Infinix Smart 8 (X6525 / UMS9230)
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = HIDClass
+ClassGuid   = {745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider    = %ProviderName%
+DriverVer   = 12/06/2026,1.0.0.0
+CatalogFile = td4160hid.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+td4160hid.sys = 1,,
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = TD4160_Inst, ACPI\OVT4160
+
+[TD4160_Inst.NT]
+CopyFiles = TD4160_CopyFiles
+
+[TD4160_CopyFiles]
+td4160hid.sys
+
+[TD4160_Inst.NT.Services]
+AddService = td4160hid, 0x00000002, TD4160_Service_Inst
+
+[TD4160_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %12%\td4160hid.sys
+
+[Strings]
+ProviderName = "Infinix X6525 WoA"
+DiskName     = "TD4160 Touch Installation Disk"
+DeviceDesc   = "OmniVision TD4160 SPI3 Touchscreen"
+ServiceDesc  = "OmniVision TD4160 SPI3 HID Minidriver"

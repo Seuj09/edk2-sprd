@@ -1,0 +1,57 @@
+;
+; sprdsdhc.inf - Spreadtrum/Unisoc UMS9230 SDHCI-R11 eMMC Storport Miniport
+; Target: Infinix Smart 8 (X6525 / ACPI\SPRD7140)
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = SCSIAdapter
+ClassGuid   = {4D36E97B-E325-11CE-BFC1-08002BE10318}
+Provider    = %ProviderName%
+DriverVer   = 12/06/2026,1.0.0.0
+CatalogFile = sprdsdhc.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+sprdsdhc.sys = 1,,
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = SprdSdhc_Inst, ACPI\SPRD7140
+
+[SprdSdhc_Inst.NT]
+CopyFiles = SprdSdhc_CopyFiles
+
+[SprdSdhc_CopyFiles]
+sprdsdhc.sys
+
+[SprdSdhc_Inst.NT.Services]
+AddService = sprdsdhc, 0x00000002, SprdSdhc_Service_Inst
+
+[SprdSdhc_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 0 ; SERVICE_BOOT_START
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
+LoadOrderGroup = SCSI Miniport
+ServiceBinary  = %12%\sprdsdhc.sys
+AddReg         = SprdSdhc_PnpInterface_AddReg
+
+[SprdSdhc_PnpInterface_AddReg]
+HKR, "Parameters\PnpInterface", "0",  0x00010001, 1
+HKR, "Parameters\PnpInterface", "15", 0x00010001, 1
+HKR, "Parameters\Device", "NumberOfRequests", 0x00010001, 1
+
+[Strings]
+ProviderName = "Infinix X6525 WoA"
+DiskName     = "Unisoc UMS9230 eMMC Driver Disk"
+DeviceDesc   = "Unisoc UMS9230 SDHCI-R11 eMMC Host Controller"
+ServiceDesc  = "Unisoc UMS9230 eMMC Storport Miniport"
