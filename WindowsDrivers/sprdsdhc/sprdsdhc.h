@@ -85,6 +85,8 @@
 #define SDHCI_INT_CMD_COMPLETE          (1UL << 0)
 #define SDHCI_INT_XFER_COMPLETE         (1UL << 1)
 #define SDHCI_INT_DMA_INT               (1UL << 3)
+#define SDHCI_INT_BUF_WR_READY          (1UL << 4)
+#define SDHCI_INT_BUF_RD_READY          (1UL << 5)
 #define SDHCI_INT_ERROR                 (1UL << 15)
 #define SDHCI_INT_ALL_MASK              0xFFFFFFFFUL
 
@@ -143,6 +145,7 @@ typedef struct _ADMA2_DESC_64 {
     USHORT Length;
     ULONG  AddressLo;
     ULONG  AddressHi;
+    ULONG  Reserved; /* 16-byte descriptor required by SDHCI v4 64-bit ADMA2 */
 } ADMA2_DESC_64;
 #pragma pack(pop)
 
@@ -156,10 +159,12 @@ typedef struct _SPRD_EMMC_EXT {
     PSPRD_DMA_AREA        DmaArea;
     STOR_PHYSICAL_ADDRESS DescPhys;
     STOR_PHYSICAL_ADDRESS BouncePhys;
+    BOOLEAN               UsePio;
     BOOLEAN               UseAdma64;
     ULONG                 Rca;
     ULONG                 SectorCount;
     BOOLEAN               CardReady;
+    UCHAR                 ExtCsdBuf[EMMC_BLOCK_SIZE];
 } SPRD_EMMC_EXT, *PSPRD_EMMC_EXT;
 
 #endif /* _SPRDSDHC_H_ */

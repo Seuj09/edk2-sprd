@@ -2,12 +2,52 @@
  * sprdsdhc.c - Spreadtrum/Unisoc UMS9230 SDHCI-R11 eMMC Storport Miniport
  *
  * Pure Windows ARM64 Storport hardware miniport matching ACPI\SPRD7140.
- * Ported directly from our hardware-verified SprdSdhci.c + SprdEmmcDxe.c.
+ * Supports PNPBus + Internal registration, explicit AP_APB/AON_APB clock enable,
+ * 32-bit/64-bit ADMA2 with automatic SDHCI PIO fallback, and registry diagnostics.
  *
  * SPDX-License-Identifier: GPL-2.0-only
  */
 
 #include "sprdsdhc.h"
+
+/* ---------- Registry Diagnostics (PASSIVE_LEVEL only) ---------- */
+
+static VOID DiagWrite(PCWSTR ValueName, ULONG Value)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    (VOID)RtlCreateRegistryKey(RTL_REGISTRY_SERVICES, L"sprdsdhc\\Diag");
+    (VOID)RtlWriteRegistryValue(
+        RTL_REGISTRY_SERVICES,
+        L"sprdsdhc\\Diag",
+        ValueName,
+        REG_DWORD,
+        &Value,
+        sizeof(Value)
+        );
+}
+
+static VOID SprdEnableClocks(VOID)
+{
+    PHYSICAL_ADDRESS Pa;
+    PUCHAR           Base;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+
+    Pa.QuadPart = 0x20000000ULL; /* AP_APB */
+    Base = (PUCHAR)MmMapIoSpaceEx(Pa, 0x2000UL, PAGE_READWRITE | PAGE_NOCACHE);
+    if (Base != NULL) {
+        WRITE_REGISTER_ULONG((volatile ULONG *)(Base + 0x1000UL), (1UL << 25)); /* emmc_eb */
+        MmUnmapIoSpace(Base, 0x2000UL);
+    }
+
+    Pa.QuadPart = 0x64000000ULL; /* AON_APB */
+    Base = (PUCHAR)MmMapIoSpaceEx(Pa, 0x2000UL, PAGE_READWRITE | PAGE_NOCACHE);
+    if (Base != NULL) {
+        WRITE_REGISTER_ULONG((volatile ULONG *)(Base + 0x113CUL), (1UL << 8) | (1UL << 9)); /* emmc 2x/1x */
+        MmUnmapIoSpace(Base, 0x2000UL);
+    }
+    StorPortStallExecution(1000);
+}
 
 /* ---------- SDHCI MMIO Helpers ---------- */
 
@@ -57,8 +97,6 @@ static VOID SprdZeroMemory(PVOID Ptr, ULONG Len)
         p[i] = 0;
     }
 }
-
-#define StorPortZeroMemory(p, n) SprdZeroMemory((p), (ULONG)(n))
 
 /* ---------- SDHCI-R11 Hardware Operations ---------- */
 
@@ -146,12 +184,16 @@ static VOID AdmaSetHostCtrl(PSPRD_EMMC_EXT Dev)
     USHORT HostCtrl2 = SdRead16(Dev, SDHCI_HOST_CONTROL2);
 
     HostCtrl &= (UCHAR)~SDHCI_CTRL_DMA_MASK;
-    if (Dev->UseAdma64) {
-        HostCtrl  |= SDHCI_CTRL_ADMA2_64;
-        HostCtrl2 |= (SDHCI_CTRL2_V4_MODE | SDHCI_CTRL2_64BIT_ADDR);
+    if (!Dev->UsePio) {
+        if (Dev->UseAdma64) {
+            HostCtrl  |= SDHCI_CTRL_ADMA2_64;
+            HostCtrl2 |= (SDHCI_CTRL2_V4_MODE | SDHCI_CTRL2_64BIT_ADDR);
+        } else {
+            HostCtrl  |= SDHCI_CTRL_ADMA2_32;
+            HostCtrl2 &= (USHORT)~(SDHCI_CTRL2_64BIT_ADDR | SDHCI_CTRL2_V4_MODE);
+        }
     } else {
-        HostCtrl  |= SDHCI_CTRL_ADMA2_32;
-        HostCtrl2 &= (USHORT)~SDHCI_CTRL2_64BIT_ADDR;
+        HostCtrl2 &= (USHORT)~(SDHCI_CTRL2_64BIT_ADDR | SDHCI_CTRL2_V4_MODE);
     }
     SdWrite8(Dev, SDHCI_HOST_CONTROL, HostCtrl);
     SdWrite16(Dev, SDHCI_HOST_CONTROL2, HostCtrl2);
@@ -216,6 +258,7 @@ static BOOLEAN AdmaBuildDesc(PSPRD_EMMC_EXT Dev, ULONGLONG BufPhys, ULONG XferSi
             D[Idx].Length    = (USHORT)(Chunk & 0xFFFFUL);
             D[Idx].AddressLo = (ULONG)(Addr & 0xFFFFFFFFULL);
             D[Idx].AddressHi = (ULONG)(Addr >> 32);
+            D[Idx].Reserved  = 0;
         } else {
             ADMA2_DESC_32 *D = (ADMA2_DESC_32 *)Dev->DmaArea->DescRaw;
             D[Idx].Attr      = ADMA2_ATTR_ACT_TRAN | ADMA2_ATTR_VALID;
@@ -237,7 +280,81 @@ static BOOLEAN AdmaBuildDesc(PSPRD_EMMC_EXT Dev, ULONGLONG BufPhys, ULONG XferSi
     return TRUE;
 }
 
-static BOOLEAN EmmcSendDataCmdRaw(PSPRD_EMMC_EXT Dev, USHORT CmdIdx, ULONG Arg, ULONG BlkCount, BOOLEAN IsRead)
+static BOOLEAN EmmcSendDataCmdPio(PSPRD_EMMC_EXT Dev, USHORT CmdIdx, ULONG Arg, PUCHAR Buf, ULONG BlkCount, BOOLEAN IsRead)
+{
+    USHORT TransMode;
+    ULONG  blk, w, j, IntSts;
+    ULONG  RdyBit = IsRead ? SDHCI_INT_BUF_RD_READY : SDHCI_INT_BUF_WR_READY;
+
+    if (!WaitInhibitClear(Dev, SDHCI_CMD_INHIBIT | SDHCI_DATA_INHIBIT, 200000UL)) return FALSE;
+
+    SdWrite32(Dev, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+    SdWrite8(Dev, SDHCI_TIMEOUT_CONTROL, 0x0E);
+
+    SdWrite32(Dev, SDHCI_32BIT_BLK_CNT, BlkCount);
+    SdWrite16(Dev, SDHCI_BLOCK_SIZE, (USHORT)(EMMC_BLOCK_SIZE | (7U << 12)));
+
+    TransMode = SDHCI_TRNS_BLK_CNT_EN;
+    if (BlkCount > 1UL) TransMode |= (SDHCI_TRNS_MULTI | SDHCI_TRNS_AUTO_CMD12);
+    if (IsRead)         TransMode |= SDHCI_TRNS_READ;
+    SdWrite16(Dev, SDHCI_TRANSFER_MODE, TransMode);
+
+    SdWrite32(Dev, SDHCI_ARGUMENT, Arg);
+    SdWrite16(Dev, SDHCI_COMMAND, (USHORT)((CmdIdx << 8) | EMMC_CMD_R1 | SDHCI_CMD_DATA_PRESENT));
+
+    for (blk = 0; blk < BlkCount; blk++) {
+        for (j = 0; j < 500000UL; j++) {
+            IntSts = SdRead32(Dev, SDHCI_INT_STATUS);
+            if (IntSts & SDHCI_INT_ERROR) {
+                SdWrite32(Dev, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+                SdWrite16(Dev, SDHCI_TRANSFER_MODE, 0);
+                SprdSdhciReset(Dev, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+                HostRestoreAfterReset(Dev);
+                return FALSE;
+            }
+            if (IntSts & RdyBit) {
+                SdWrite32(Dev, SDHCI_INT_STATUS, RdyBit);
+                break;
+            }
+            StorPortStallExecution(1);
+        }
+        if (j >= 500000UL) {
+            SdWrite16(Dev, SDHCI_TRANSFER_MODE, 0);
+            SprdSdhciReset(Dev, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+            HostRestoreAfterReset(Dev);
+            return FALSE;
+        }
+        for (w = 0; w < (EMMC_BLOCK_SIZE / 4UL); w++) {
+            PULONG p32 = (PULONG)(Buf + blk * EMMC_BLOCK_SIZE + w * 4UL);
+            if (IsRead) *p32 = SdRead32(Dev, SDHCI_BUFFER);
+            else        SdWrite32(Dev, SDHCI_BUFFER, *p32);
+        }
+    }
+
+    for (j = 0; j < 500000UL; j++) {
+        IntSts = SdRead32(Dev, SDHCI_INT_STATUS);
+        if (IntSts & SDHCI_INT_ERROR) {
+            SdWrite32(Dev, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+            SdWrite16(Dev, SDHCI_TRANSFER_MODE, 0);
+            SprdSdhciReset(Dev, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+            HostRestoreAfterReset(Dev);
+            return FALSE;
+        }
+        if (IntSts & SDHCI_INT_XFER_COMPLETE) {
+            SdWrite32(Dev, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
+            SdWrite16(Dev, SDHCI_TRANSFER_MODE, 0);
+            return TRUE;
+        }
+        StorPortStallExecution(1);
+    }
+
+    SdWrite16(Dev, SDHCI_TRANSFER_MODE, 0);
+    SprdSdhciReset(Dev, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
+    HostRestoreAfterReset(Dev);
+    return FALSE;
+}
+
+static BOOLEAN EmmcSendDataCmdAdma(PSPRD_EMMC_EXT Dev, USHORT CmdIdx, ULONG Arg, ULONG BlkCount, BOOLEAN IsRead)
 {
     ULONG  XferSize = BlkCount * EMMC_BLOCK_SIZE;
     USHORT TransMode;
@@ -270,6 +387,7 @@ static BOOLEAN EmmcSendDataCmdRaw(PSPRD_EMMC_EXT Dev, USHORT CmdIdx, ULONG Arg, 
     for (j = 0; j < 2000000UL; j++) {
         IntSts = SdRead32(Dev, SDHCI_INT_STATUS);
         if (IntSts & SDHCI_INT_ERROR) {
+            DiagWrite(L"AdmaErrInt", IntSts);
             SdWrite32(Dev, SDHCI_INT_STATUS, SDHCI_INT_ALL_MASK);
             SdWrite16(Dev, SDHCI_TRANSFER_MODE, 0);
             SprdSdhciReset(Dev, SDHCI_RESET_CMD | SDHCI_RESET_DATA);
@@ -294,10 +412,17 @@ static BOOLEAN EmmcSendDataCmdRaw(PSPRD_EMMC_EXT Dev, USHORT CmdIdx, ULONG Arg, 
     return FALSE;
 }
 
-static BOOLEAN EmmcSendDataCmd(PSPRD_EMMC_EXT Dev, USHORT CmdIdx, ULONG Arg, ULONG BlkCount, BOOLEAN IsRead)
+static BOOLEAN EmmcSendDataCmd(PSPRD_EMMC_EXT Dev, USHORT CmdIdx, ULONG Arg, PUCHAR Buf, ULONG BlkCount, BOOLEAN IsRead)
 {
-    ULONG Resp[4];
-    if (EmmcSendDataCmdRaw(Dev, CmdIdx, Arg, BlkCount, IsRead)) return TRUE;
+    ULONG   Resp[4];
+    BOOLEAN Ok;
+
+    if (Dev->UsePio) {
+        Ok = EmmcSendDataCmdPio(Dev, CmdIdx, Arg, Buf, BlkCount, IsRead);
+    } else {
+        Ok = EmmcSendDataCmdAdma(Dev, CmdIdx, Arg, BlkCount, IsRead);
+    }
+    if (Ok) return TRUE;
 
     (VOID)SprdSdhciSendCmd(Dev, 12, 0, EMMC_CMD_R1B, Resp);
     StallMs(2);
@@ -309,7 +434,11 @@ static BOOLEAN EmmcSendDataCmd(PSPRD_EMMC_EXT Dev, USHORT CmdIdx, ULONG Arg, ULO
             StallMs(5);
         }
     }
-    return EmmcSendDataCmdRaw(Dev, CmdIdx, Arg, BlkCount, IsRead);
+
+    if (Dev->UsePio) {
+        return EmmcSendDataCmdPio(Dev, CmdIdx, Arg, Buf, BlkCount, IsRead);
+    }
+    return EmmcSendDataCmdAdma(Dev, CmdIdx, Arg, BlkCount, IsRead);
 }
 
 static BOOLEAN EmmcWaitReady(PSPRD_EMMC_EXT Dev)
@@ -335,7 +464,8 @@ static BOOLEAN EmmcSwitch(PSPRD_EMMC_EXT Dev, UCHAR Index, UCHAR Value)
 static BOOLEAN EmmcInitCardFull(PSPRD_EMMC_EXT Dev)
 {
     ULONG  Resp[4], Timeout, SecCount, Val;
-    UCHAR  *ExtCsd, HostCtrl;
+    PUCHAR ExtCsd;
+    UCHAR  HostCtrl;
 
     SprdSdhciReset(Dev, SDHCI_RESET_ALL);
 
@@ -349,7 +479,7 @@ static BOOLEAN EmmcInitCardFull(PSPRD_EMMC_EXT Dev)
     SdWrite32(Dev, SDHCI_SIGNAL_ENABLE, 0);
     AdmaSetHostCtrl(Dev);
 
-    if (!SprdSdhciSetClock(Dev, 400000UL)) return FALSE;
+    if (!SprdSdhciSetClock(Dev, 400000UL)) { DiagWrite(L"Stage", 50); return FALSE; }
     StallMs(10);
 
     (VOID)SprdSdhciSendCmd(Dev, 0, 0, EMMC_CMD_NONE, NULL);
@@ -361,30 +491,54 @@ static BOOLEAN EmmcInitCardFull(PSPRD_EMMC_EXT Dev)
         }
         StallMs(1);
     }
-    if (Timeout >= 1000UL) return FALSE;
+    if (Timeout >= 1000UL) { DiagWrite(L"Stage", 51); return FALSE; }
+    DiagWrite(L"Stage", 5);
 
-    if (!SprdSdhciSendCmd(Dev, 2, 0, EMMC_CMD_R2, Resp)) return FALSE;
+    if (!SprdSdhciSendCmd(Dev, 2, 0, EMMC_CMD_R2, Resp)) { DiagWrite(L"Stage", 52); return FALSE; }
 
     Dev->Rca = EMMC_RCA;
-    if (!SprdSdhciSendCmd(Dev, 3, Dev->Rca << 16, EMMC_CMD_R1, Resp)) return FALSE;
-    if (!SprdSdhciSendCmd(Dev, 9, Dev->Rca << 16, EMMC_CMD_R2, Resp)) return FALSE;
-    if (!SprdSdhciSendCmd(Dev, 7, Dev->Rca << 16, EMMC_CMD_R1B, Resp)) return FALSE;
+    if (!SprdSdhciSendCmd(Dev, 3, Dev->Rca << 16, EMMC_CMD_R1, Resp))  { DiagWrite(L"Stage", 53); return FALSE; }
+    if (!SprdSdhciSendCmd(Dev, 9, Dev->Rca << 16, EMMC_CMD_R2, Resp))  { DiagWrite(L"Stage", 54); return FALSE; }
+    if (!SprdSdhciSendCmd(Dev, 7, Dev->Rca << 16, EMMC_CMD_R1B, Resp)) { DiagWrite(L"Stage", 55); return FALSE; }
     StallMs(5);
+    DiagWrite(L"Stage", 6);
 
-    ExtCsd = Dev->DmaArea->Bounce;
-    StorPortZeroMemory(ExtCsd, EMMC_BLOCK_SIZE);
-    if (!EmmcSendDataCmd(Dev, 8, 0, 1, TRUE)) return FALSE;
+    ExtCsd = Dev->UsePio ? Dev->ExtCsdBuf : Dev->DmaArea->Bounce;
+    SprdZeroMemory(ExtCsd, EMMC_BLOCK_SIZE);
+
+    if (!EmmcSendDataCmd(Dev, 8, 0, ExtCsd, 1, TRUE)) {
+        if (!Dev->UsePio) {
+            /* ADMA2 failed (e.g. non-coherent or >4GB quirk) -> fall back cleanly to PIO! */
+            Dev->UsePio = TRUE;
+            AdmaSetHostCtrl(Dev);
+            ExtCsd = Dev->ExtCsdBuf;
+            SprdZeroMemory(ExtCsd, EMMC_BLOCK_SIZE);
+            if (!EmmcSendDataCmd(Dev, 8, 0, ExtCsd, 1, TRUE)) {
+                DiagWrite(L"Stage", 56);
+                return FALSE;
+            }
+        } else {
+            DiagWrite(L"Stage", 56);
+            return FALSE;
+        }
+    }
 
     SecCount = (ULONG)ExtCsd[EMMC_EXT_CSD_SEC_COUNT] |
                ((ULONG)ExtCsd[EMMC_EXT_CSD_SEC_COUNT + 1] << 8) |
                ((ULONG)ExtCsd[EMMC_EXT_CSD_SEC_COUNT + 2] << 16) |
                ((ULONG)ExtCsd[EMMC_EXT_CSD_SEC_COUNT + 3] << 24);
-    if (SecCount == 0) return FALSE;
+    DiagWrite(L"SecCount", SecCount);
+    DiagWrite(L"UsePio", Dev->UsePio ? 1UL : 0UL);
+    if (SecCount == 0) { DiagWrite(L"Stage", 57); return FALSE; }
+    DiagWrite(L"Stage", 7);
 
     if (EmmcSwitch(Dev, EMMC_EXT_CSD_BUS_WIDTH, EMMC_BUS_WIDTH_8)) {
         HostCtrl = SdRead8(Dev, SDHCI_HOST_CONTROL);
         HostCtrl &= (UCHAR)~(SDHCI_CTRL_DMA_MASK | 0x02U);
-        HostCtrl |= (UCHAR)(0x20U | (Dev->UseAdma64 ? SDHCI_CTRL_ADMA2_64 : SDHCI_CTRL_ADMA2_32));
+        HostCtrl |= (UCHAR)0x20U;
+        if (!Dev->UsePio) {
+            HostCtrl |= (UCHAR)(Dev->UseAdma64 ? SDHCI_CTRL_ADMA2_64 : SDHCI_CTRL_ADMA2_32);
+        }
         SdWrite8(Dev, SDHCI_HOST_CONTROL, HostCtrl);
     }
     if (EmmcSwitch(Dev, EMMC_EXT_CSD_HS_TIMING, EMMC_HS_TIMING_HS)) {
@@ -393,6 +547,7 @@ static BOOLEAN EmmcInitCardFull(PSPRD_EMMC_EXT Dev)
 
     Dev->SectorCount = SecCount;
     Dev->CardReady   = TRUE;
+    DiagWrite(L"Stage", 8);
     return TRUE;
 }
 
@@ -412,15 +567,23 @@ static BOOLEAN EmmcTransfer(PSPRD_EMMC_EXT Dev, ULONGLONG Lba, ULONG BlkCount, P
         if (Chunk > SPRD_BOUNCE_BLOCKS) Chunk = SPRD_BOUNCE_BLOCKS;
         Bytes = Chunk * EMMC_BLOCK_SIZE;
 
-        if (!IsRead) {
-            StorPortMoveMemory(Dev->DmaArea->Bounce, Buf + (Done * EMMC_BLOCK_SIZE), Bytes);
-            MemoryBarrier();
-        }
-        if (!EmmcSendDataCmd(Dev, (Chunk > 1UL) ? CmdMulti : CmdSingle, (ULONG)(Lba + Done), Chunk, IsRead)) {
-            return FALSE;
-        }
-        if (IsRead) {
-            StorPortMoveMemory(Buf + (Done * EMMC_BLOCK_SIZE), Dev->DmaArea->Bounce, Bytes);
+        if (Dev->UsePio) {
+            if (!EmmcSendDataCmd(Dev, (Chunk > 1UL) ? CmdMulti : CmdSingle,
+                                 (ULONG)(Lba + Done), Buf + (Done * EMMC_BLOCK_SIZE), Chunk, IsRead)) {
+                return FALSE;
+            }
+        } else {
+            if (!IsRead) {
+                StorPortMoveMemory(Dev->DmaArea->Bounce, Buf + (Done * EMMC_BLOCK_SIZE), Bytes);
+                MemoryBarrier();
+            }
+            if (!EmmcSendDataCmd(Dev, (Chunk > 1UL) ? CmdMulti : CmdSingle,
+                                 (ULONG)(Lba + Done), Dev->DmaArea->Bounce, Chunk, IsRead)) {
+                return FALSE;
+            }
+            if (IsRead) {
+                StorPortMoveMemory(Buf + (Done * EMMC_BLOCK_SIZE), Dev->DmaArea->Bounce, Bytes);
+            }
         }
         Done += Chunk;
     }
@@ -437,10 +600,9 @@ static UCHAR HandleInquiry(PSPRD_EMMC_EXT Dev, PSCSI_REQUEST_BLOCK Srb)
 
     UNREFERENCED_PARAMETER(Dev);
     if (Buf == NULL || Len == 0) return SRB_STATUS_DATA_OVERRUN;
-    StorPortZeroMemory(Buf, Len);
+    SprdZeroMemory(Buf, Len);
 
     if ((Cdb[1] & 0x01U) != 0) {
-        /* EVPD = 1 */
         UCHAR Page = Cdb[2];
         if (Page == 0x00U) {
             UCHAR P00[] = { 0x00, 0x00, 0x00, 0x03, 0x00, 0x80, 0x83 };
@@ -449,7 +611,7 @@ static UCHAR HandleInquiry(PSPRD_EMMC_EXT Dev, PSCSI_REQUEST_BLOCK Srb)
             Srb->DataTransferLength = Copy;
             return SRB_STATUS_SUCCESS;
         } else if (Page == 0x80U) {
-            static const CHAR Ser[] = "X6525EMMC0001";
+            CHAR  Ser[] = "X6525EMMC0001";
             UCHAR P80[4 + 13];
             ULONG Copy;
             P80[0] = 0x00; P80[1] = 0x80; P80[2] = 0x00; P80[3] = 13;
@@ -459,14 +621,11 @@ static UCHAR HandleInquiry(PSPRD_EMMC_EXT Dev, PSCSI_REQUEST_BLOCK Srb)
             Srb->DataTransferLength = Copy;
             return SRB_STATUS_SUCCESS;
         } else if (Page == 0x83U) {
-            static const CHAR IdStr[] = "UNISOC  UMS9230-EMMC-000";
+            CHAR  IdStr[] = "UNISOC  UMS9230-EMMC-000";
             UCHAR P83[4 + 4 + 24];
             ULONG Copy;
             P83[0] = 0x00; P83[1] = 0x83; P83[2] = 0x00; P83[3] = 4 + 24;
-            P83[4] = 0x02; /* ASCII */
-            P83[5] = 0x01; /* T10 vendor ID based */
-            P83[6] = 0x00;
-            P83[7] = 24;
+            P83[4] = 0x02; P83[5] = 0x01; P83[6] = 0x00; P83[7] = 24;
             StorPortMoveMemory(&P83[8], IdStr, 24);
             Copy = (Len < sizeof(P83)) ? Len : sizeof(P83);
             StorPortMoveMemory(Buf, P83, Copy);
@@ -477,15 +636,15 @@ static UCHAR HandleInquiry(PSPRD_EMMC_EXT Dev, PSCSI_REQUEST_BLOCK Srb)
     }
 
     if (Len < 36UL) return SRB_STATUS_DATA_OVERRUN;
-    Buf[0] = 0x00; /* Direct-access block device */
-    Buf[1] = 0x00; /* Non-removable */
-    Buf[2] = 0x06; /* SPC-4 */
-    Buf[3] = 0x02; /* Response data format 2 */
-    Buf[4] = 31;   /* Additional length */
+    Buf[0] = 0x00;
+    Buf[1] = 0x00;
+    Buf[2] = 0x06;
+    Buf[3] = 0x02;
+    Buf[4] = 31;
     StorPortMoveMemory(&Buf[8],  "UNISOC  ", 8);
     StorPortMoveMemory(&Buf[16], "UMS9230 eMMC    ", 16);
     StorPortMoveMemory(&Buf[32], "1.0 ", 4);
-    Srb->DataTransferLength = (Len < 36UL) ? Len : 36UL;
+    Srb->DataTransferLength = 36UL;
     return SRB_STATUS_SUCCESS;
 }
 
@@ -505,8 +664,8 @@ static UCHAR HandleScsiCmd(PSPRD_EMMC_EXT Dev, PSCSI_REQUEST_BLOCK Srb)
 
         case SCSIOP_REPORT_LUNS:
             if (Buf == NULL || Len < 16UL) return SRB_STATUS_DATA_OVERRUN;
-            StorPortZeroMemory(Buf, Len);
-            Buf[3] = 8; /* 1 LUN entry = 8 bytes, LUN 0 = all zeros */
+            SprdZeroMemory(Buf, Len);
+            Buf[3] = 8;
             Srb->DataTransferLength = 16UL;
             return SRB_STATUS_SUCCESS;
 
@@ -537,7 +696,7 @@ static UCHAR HandleScsiCmd(PSPRD_EMMC_EXT Dev, PSCSI_REQUEST_BLOCK Srb)
         case SCSIOP_READ_CAPACITY16: {
             ULONGLONG LastLba = (Dev->SectorCount > 0) ? ((ULONGLONG)Dev->SectorCount - 1ULL) : 0ULL;
             if (Buf == NULL || Len < 12UL) return SRB_STATUS_DATA_OVERRUN;
-            StorPortZeroMemory(Buf, Len);
+            SprdZeroMemory(Buf, Len);
             Buf[0] = (UCHAR)(LastLba >> 56);
             Buf[1] = (UCHAR)(LastLba >> 48);
             Buf[2] = (UCHAR)(LastLba >> 40);
@@ -556,15 +715,15 @@ static UCHAR HandleScsiCmd(PSPRD_EMMC_EXT Dev, PSCSI_REQUEST_BLOCK Srb)
 
         case SCSIOP_MODE_SENSE:
             if (Buf == NULL || Len < 4UL) return SRB_STATUS_DATA_OVERRUN;
-            StorPortZeroMemory(Buf, Len);
-            Buf[0] = 3; /* Mode data length */
+            SprdZeroMemory(Buf, Len);
+            Buf[0] = 3;
             Srb->DataTransferLength = 4UL;
             return SRB_STATUS_SUCCESS;
 
         case SCSIOP_MODE_SENSE10:
             if (Buf == NULL || Len < 8UL) return SRB_STATUS_DATA_OVERRUN;
-            StorPortZeroMemory(Buf, Len);
-            Buf[1] = 6; /* Mode data length */
+            SprdZeroMemory(Buf, Len);
+            Buf[1] = 6;
             Srb->DataTransferLength = 8UL;
             return SRB_STATUS_SUCCESS;
 
@@ -618,22 +777,26 @@ static ULONG SprdHwFindAdapter(
     UNREFERENCED_PARAMETER(ArgumentString);
     if (Again != NULL) *Again = FALSE;
 
-    StorPortZeroMemory(Dev, sizeof(*Dev));
+    SprdZeroMemory(Dev, sizeof(*Dev));
+    DiagWrite(L"Stage", 2);
+    DiagWrite(L"BusType", (ULONG)ConfigInfo->AdapterInterfaceType);
 
-    ConfigInfo->MaximumTransferLength   = SPRD_BOUNCE_SIZE;
-    ConfigInfo->NumberOfPhysicalBreaks  = 64;
-    ConfigInfo->NumberOfBuses           = 1;
-    ConfigInfo->MaximumNumberOfTargets  = 1;
+    ConfigInfo->MaximumTransferLength       = SPRD_BOUNCE_SIZE;
+    ConfigInfo->NumberOfPhysicalBreaks      = 64;
+    ConfigInfo->NumberOfBuses               = 1;
+    ConfigInfo->MaximumNumberOfTargets      = 1;
     ConfigInfo->MaximumNumberOfLogicalUnits = 1;
-    ConfigInfo->InitiatorBusId[0]       = (CCHAR)0xFF;
-    ConfigInfo->ScatterGather           = TRUE;
-    ConfigInfo->Master                  = TRUE;
-    ConfigInfo->CachesData              = FALSE;
-    ConfigInfo->Dma32BitAddresses       = TRUE;
-    ConfigInfo->Dma64BitAddresses       = 0;
-    ConfigInfo->MapBuffers              = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
-    ConfigInfo->SynchronizationModel    = StorSynchronizeHalfDuplex;
-    ConfigInfo->SrbType                 = SRB_TYPE_SCSI_REQUEST_BLOCK;
+    ConfigInfo->InitiatorBusId[0]           = (CCHAR)0xFF;
+    ConfigInfo->ScatterGather               = TRUE;
+    ConfigInfo->Master                      = TRUE;
+    ConfigInfo->CachesData                  = FALSE;
+    ConfigInfo->Dma32BitAddresses           = TRUE;
+    ConfigInfo->Dma64BitAddresses           = SCSI_DMA64_MINIPORT_FULL64BIT_SUPPORTED;
+    ConfigInfo->MapBuffers                  = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
+    ConfigInfo->SynchronizationModel        = StorSynchronizeHalfDuplex;
+    ConfigInfo->SrbType                     = SRB_TYPE_SCSI_REQUEST_BLOCK;
+
+    SprdEnableClocks();
 
     if (ConfigInfo->NumberOfAccessRanges > 0 && ConfigInfo->AccessRanges != NULL) {
         RangeStart = (*ConfigInfo->AccessRanges)[0].RangeStart;
@@ -649,18 +812,26 @@ static ULONG SprdHwFindAdapter(
         RangeStart, RangeLen, FALSE
         );
     if (Dev->SdhciBase == NULL) {
+        DiagWrite(L"Stage", 30);
         return SP_RETURN_ERROR;
     }
+    DiagWrite(L"Stage", 3);
 
     Dev->DmaArea = (PSPRD_DMA_AREA)StorPortGetUncachedExtension(Dev, ConfigInfo, sizeof(SPRD_DMA_AREA));
     if (Dev->DmaArea == NULL) {
-        return SP_RETURN_ERROR;
+        /* Fall back cleanly to PIO mode if Storport cannot allocate uncached DMA */
+        Dev->UsePio = TRUE;
+        DiagWrite(L"Stage", 40);
+    } else {
+        SprdZeroMemory(Dev->DmaArea, sizeof(SPRD_DMA_AREA));
+        Dev->DescPhys   = StorPortGetPhysicalAddress(Dev, NULL, Dev->DmaArea->DescRaw, &PhysLen);
+        Dev->BouncePhys = StorPortGetPhysicalAddress(Dev, NULL, Dev->DmaArea->Bounce,  &PhysLen);
+        Dev->UseAdma64  = (Dev->DescPhys.HighPart != 0 || Dev->BouncePhys.HighPart != 0);
+        Dev->UsePio     = FALSE;
+        DiagWrite(L"PhysHi", (ULONG)Dev->BouncePhys.HighPart);
+        DiagWrite(L"UseAdma64", Dev->UseAdma64 ? 1UL : 0UL);
+        DiagWrite(L"Stage", 4);
     }
-    StorPortZeroMemory(Dev->DmaArea, sizeof(SPRD_DMA_AREA));
-
-    Dev->DescPhys   = StorPortGetPhysicalAddress(Dev, NULL, Dev->DmaArea->DescRaw, &PhysLen);
-    Dev->BouncePhys = StorPortGetPhysicalAddress(Dev, NULL, Dev->DmaArea->Bounce,  &PhysLen);
-    Dev->UseAdma64  = (Dev->DescPhys.HighPart != 0 || Dev->BouncePhys.HighPart != 0);
 
     if (!EmmcInitCardFull(Dev)) {
         return SP_RETURN_ERROR;
@@ -752,10 +923,12 @@ static SCSI_ADAPTER_CONTROL_STATUS SprdHwAdapterControl(
 ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
 {
     HW_INITIALIZATION_DATA HwInit;
+    ULONG                  StatusPnp, StatusInt;
 
-    StorPortZeroMemory(&HwInit, sizeof(HwInit));
+    DiagWrite(L"Stage", 1);
+
+    SprdZeroMemory(&HwInit, sizeof(HwInit));
     HwInit.HwInitializationDataSize = sizeof(HW_INITIALIZATION_DATA);
-    HwInit.AdapterInterfaceType     = Internal;
     HwInit.HwInitialize             = SprdHwInitialize;
     HwInit.HwStartIo                = SprdHwStartIo;
     HwInit.HwInterrupt              = SprdHwInterrupt;
@@ -770,5 +943,12 @@ ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
     HwInit.MultipleRequestPerLu     = FALSE;
     HwInit.NeedPhysicalAddresses    = TRUE;
 
-    return StorPortInitialize(DriverObject, RegistryPath, &HwInit, NULL);
+    /* ACPI devices on Windows ARM64 enumerate on PNPBus (15) or Internal (0) */
+    HwInit.AdapterInterfaceType = PNPBus;
+    StatusPnp = StorPortInitialize(DriverObject, RegistryPath, &HwInit, NULL);
+
+    HwInit.AdapterInterfaceType = Internal;
+    StatusInt = StorPortInitialize(DriverObject, RegistryPath, &HwInit, NULL);
+
+    return (StatusPnp < StatusInt) ? StatusPnp : StatusInt;
 }
