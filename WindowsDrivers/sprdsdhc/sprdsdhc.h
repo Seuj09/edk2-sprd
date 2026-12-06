@@ -10,7 +10,27 @@
 
 #include <ntddk.h>
 #include <storport.h>
-#include <scsi.h>
+
+/* Standard SCSI opcodes (avoiding <scsi.h>/<srb.h> redefinition clash with <storport.h>) */
+#ifndef SCSIOP_TEST_UNIT_READY
+#define SCSIOP_TEST_UNIT_READY          0x00
+#define SCSIOP_INQUIRY                  0x12
+#define SCSIOP_MODE_SENSE               0x1A
+#define SCSIOP_START_STOP_UNIT          0x1B
+#define SCSIOP_MEDIUM_REMOVAL           0x1E
+#define SCSIOP_READ_CAPACITY            0x25
+#define SCSIOP_READ                     0x28
+#define SCSIOP_WRITE                    0x2A
+#define SCSIOP_VERIFY                   0x2F
+#define SCSIOP_SYNCHRONIZE_CACHE        0x35
+#define SCSIOP_MODE_SENSE10             0x5A
+#define SCSIOP_READ16                   0x88
+#define SCSIOP_WRITE16                  0x8A
+#define SCSIOP_VERIFY16                 0x8F
+#define SCSIOP_SYNCHRONIZE_CACHE16      0x91
+#define SCSIOP_READ_CAPACITY16          0x9E
+#define SCSIOP_REPORT_LUNS              0xA0
+#endif
 
 #define EMMC_BASE_RATE                  390000000UL
 #define EMMC_BLOCK_SIZE                 512UL
