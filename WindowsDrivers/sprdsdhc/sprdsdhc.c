@@ -809,6 +809,7 @@ static ULONG SprdFindAdapterCommon(
     ConfigInfo->MapBuffers                  = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
     ConfigInfo->SynchronizationModel        = StorSynchronizeFullDuplex;
     ConfigInfo->SrbType                     = SRB_TYPE_SCSI_REQUEST_BLOCK;
+    ConfigInfo->WmiDataProvider             = FALSE;
     ConfigInfo->MaxIOsPerLun                = 1;
     ConfigInfo->MaxNumberOfIO               = 1;
 
@@ -846,6 +847,7 @@ static ULONG SprdFindAdapterCommon(
         return SP_RETURN_ERROR;
     }
 
+    DiagWrite(L"FoundRet", 1);
     return SP_RETURN_FOUND;
 }
 
@@ -890,6 +892,7 @@ static BOOLEAN SprdHwInterrupt(PVOID DeviceExtension)
 static BOOLEAN SprdHwInitialize(PVOID DeviceExtension)
 {
     PSPRD_EMMC_EXT Dev = (PSPRD_EMMC_EXT)DeviceExtension;
+    DiagWrite(L"Stage", 9);
     return Dev->CardReady;
 }
 
@@ -1005,10 +1008,10 @@ ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
 
     DiagWrite(L"Stage", 1);
 
-    /* 1. Try Virtual Storport on PNPBus (15) first (matches ACPI\SPRD7140) */
+    /* 1. Try Virtual Storport on ACPIBus (0x11, exact PdoBusType of ACPI\SPRD7140) */
     SprdZeroMemory(&VirtInit, sizeof(VirtInit));
     VirtInit.HwInitializationDataSize = (ULONG)sizeof(VIRTUAL_HW_INITIALIZATION_DATA);
-    VirtInit.AdapterInterfaceType     = PNPBus;
+    VirtInit.AdapterInterfaceType     = (INTERFACE_TYPE)0x11; /* ACPIBus */
     VirtInit.HwInitialize             = SprdHwInitialize;
     VirtInit.HwStartIo                = SprdHwStartIo;
     VirtInit.HwFindAdapter            = SprdHwFindAdapterVirt;
@@ -1026,13 +1029,13 @@ ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
     VirtInit.ReceiveEvent             = FALSE;
 
     Status = StorPortInitialize(DriverObject, RegistryPath, (PHW_INITIALIZATION_DATA)&VirtInit, NULL);
-    DiagWrite(L"VirtPnpStatus", Status);
+    DiagWrite(L"VirtAcpiStatus", Status);
 
-    /* 2. If Virtual Storport rejects PNPBus, register Physical Storport on PNPBus (15) */
+    /* 2. If Virtual Storport rejects ACPIBus, register Physical Storport on ACPIBus (0x11) */
     if (Status != 0) {
         SprdZeroMemory(&PhysInit, sizeof(PhysInit));
         PhysInit.HwInitializationDataSize = (ULONG)sizeof(HW_INITIALIZATION_DATA);
-        PhysInit.AdapterInterfaceType     = PNPBus;
+        PhysInit.AdapterInterfaceType     = (INTERFACE_TYPE)0x11; /* ACPIBus */
         PhysInit.HwInitialize             = SprdHwInitialize;
         PhysInit.HwStartIo                = SprdHwStartIo;
         PhysInit.HwInterrupt              = SprdHwInterrupt;
@@ -1048,7 +1051,7 @@ ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
         PhysInit.NeedPhysicalAddresses    = FALSE;
 
         Status = StorPortInitialize(DriverObject, RegistryPath, &PhysInit, NULL);
-        DiagWrite(L"PhysPnpStatus", Status);
+        DiagWrite(L"PhysAcpiStatus", Status);
     }
 
     if (Status == 0 && DrvObj->DriverExtension->AddDevice != NULL) {
