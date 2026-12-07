@@ -170,8 +170,12 @@ jobs:
           $cmd = $cmd -replace '(?mi)^\s*pause\b.*$', 'rem pause'
           Set-Content -Path C:\uup\uup_download_windows.cmd -Value $cmd -Encoding ASCII
 
-          Write-Host "Running UUP download & WIM conversion..."
+          Write-Host "Fetching aria2c / 7zr / converter tools via pwsh..."
           Push-Location C:\uup
+          & .\files\get_aria2.ps1
+          if ($LASTEXITCODE -ne 0) { throw "get_aria2.ps1 failed" }
+
+          Write-Host "Running UUP download & WIM conversion..."
           cmd.exe /c "uup_download_windows.cmd 49127c4b-02dc-482e-ac4f-ec4d659b7547"
           $rc = $LASTEXITCODE
           Pop-Location
