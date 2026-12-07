@@ -1,0 +1,63 @@
+;
+; sprdmusbnet.inf - Unisoc UMS9230 MUSB USB 2.0 RNDIS Ethernet Gadget Driver
+; Target: Infinix Smart 8 (X6525) - Windows 11 ARM64
+; Hardware ID: ACPI\SPRD0008
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Net
+ClassGuid   = {4d36e972-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+DriverVer   = 12/07/2026,1.0.0.0
+CatalogFile = sprdmusbnet.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+sprdmusbnet.sys = 1,,
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = SprdMusbNet_Inst, ACPI\SPRD0008
+
+[SprdMusbNet_Inst.NT]
+Characteristics    = 0x84 ; NCF_PHYSICAL | NCF_HAS_UI
+BusType            = 15   ; PNPBus
+*IfType            = 6    ; IF_TYPE_ETHERNET_CSMACD
+*MediaType         = 0    ; NdisMedium802_3
+*PhysicalMediaType = 14   ; NdisPhysicalMedium802_3
+CopyFiles          = SprdMusbNet_CopyFiles
+AddReg             = SprdMusbNet_Reg
+
+[SprdMusbNet_CopyFiles]
+sprdmusbnet.sys
+
+[SprdMusbNet_Reg]
+HKR, Ndi,            Service,    0, "sprdmusbnet"
+HKR, Ndi\Interfaces, UpperRange, 0, "ndis5"
+HKR, Ndi\Interfaces, LowerRange, 0, "ethernet"
+
+[SprdMusbNet_Inst.NT.Services]
+AddService = sprdmusbnet, 0x00000002, SprdMusbNet_Service_Inst
+
+[SprdMusbNet_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %12%\sprdmusbnet.sys
+LoadOrderGroup = NDIS
+
+[Strings]
+ProviderName = "Infinix X6525 WoA"
+DiskName     = "Unisoc MUSB RNDIS Ethernet Installation Disk"
+DeviceDesc   = "Unisoc UMS9230 USB RNDIS Ethernet Gadget (X6525)"
+ServiceDesc  = "Unisoc UMS9230 MUSB RNDIS NDIS6 Miniport"
