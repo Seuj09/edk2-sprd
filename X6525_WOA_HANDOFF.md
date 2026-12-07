@@ -136,6 +136,39 @@ In Recovery (TWRP/OrangeFox) or Linux/Termux root (after backup, since shrinking
   - EDK2 UEFI Build (flashed on `boot_a`): Run `47671602966` (commit `2aee5ad`)
   - WinPE Installer + Boot-Start `sprdsdhc.sys` + `td4160hid.sys`: Run `47729297762` (commit `a2a413a`)
 - **Side Contribution (FreeYond M5A Chipone Touch PR):** `https://github.com/Kyros70/edk2_m5a/pull/1` (`Seuj09:fix-chipone-touch-sram-fw`)
+- **Pre-Injected Windows 11 23H2 ARM64 Release (`win11-arm64-x6525`, CI run `47751333517`, 3.10 GB total):**
+  - `https://github.com/Seuj09/edk2-sprd/releases/download/win11-arm64-x6525/install.swm` (1399 MB)
+  - `https://github.com/Seuj09/edk2-sprd/releases/download/win11-arm64-x6525/install2.swm` (1392 MB)
+  - `https://github.com/Seuj09/edk2-sprd/releases/download/win11-arm64-x6525/install3.swm` (314 MB)
+  - `https://github.com/Seuj09/edk2-sprd/releases/download/win11-arm64-x6525/install_win11.cmd` (hands-free auto-installer)
+- **WinPE Auto-Installer CI Run:** `47749381852` (auto-runs `install_win11.cmd` on boot — no USB keyboard needed!)
+
+---
+
+## 6. Post-Format Android Termux Commands (Format `p74` NTFS & Download Win11)
+
+After writing `gpt_pri_dualboot.bin` + `gpt_bak_dualboot.bin` and formatting `userdata` in Recovery (so Android boots fresh with 65 GiB `p73` and 45.08 GiB `p74` `/dev/block/by-name/windows`), run in Termux:
+
+```sh
+pkg update -y && pkg install -y root-repo && pkg install -y ntfs-3g curl
+su
+mkfs.ntfs -Q -L WINDOWS /dev/block/by-name/windows
+mkdir -p /data/local/tmp/win
+ntfs-3g /dev/block/by-name/windows /data/local/tmp/win
+cd /data/local/tmp/win
+BASE="https://github.com/Seuj09/edk2-sprd/releases/download/win11-arm64-x6525"
+curl -L -C - -O "$BASE/install.swm"
+curl -L -C - -O "$BASE/install2.swm"
+curl -L -C - -O "$BASE/install3.swm"
+curl -L -C - -O "$BASE/install_win11.cmd"
+ls -lh
+sync
+cd / && umount /data/local/tmp/win
+```
+
+Then reboot **`slot_a` → `WINESP` → `EFI\Boot\bootaa64.efi`**:
+- WinPE auto-detects `install_win11.cmd`, applies all 3 `.swm` files to `WINDOWS`, writes UEFI boot files + `numproc 1` / `testsigning on` BCD to `WINESP`, renames `install_win11.cmd` → `install_win11.done`, and reboots after 15s!
+- Next boot: **`slot_a` → `WINESP` → `EFI\Microsoft\Boot\bootmgfw.efi`** → Full Windows 11 ARM64 Desktop (auto-login `X6525`, touch + on-screen keyboard enabled)!
 - **Build & Dev Environment Rules:**
   - Always build EDK2, WDK ARM64 drivers, and WinPE on GitHub Actions (`windows-latest` / `ubuntu-latest`).
   - Avoid KMDF in WinPE `22621` drivers (WDK 26100 KMDF 1.33 mismatches 22621's 1.31); pure WDM (`td4160hid.sys`) + Storport (`sprdsdhc.sys`) work cleanly.
