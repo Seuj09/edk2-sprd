@@ -1,0 +1,372 @@
+name: Build Pre-Injected Windows 11 23H2 ARM64 Image (X6525)
+
+on:
+  workflow_dispatch:
+    inputs:
+      uup_uuid:
+        description: "UUP Dump Build UUID (default: Windows 11 23H2 22631.7714 ARM64)"
+        required: false
+        default: "24a862ea-4c82-4662-abc5-f8e164351990"
+      release_tag:
+        description: "GitHub Release tag for split SWM image"
+        required: false
+        default: "win11-arm64-x6525"
+
+permissions:
+  contents: write
+
+jobs:
+  build-win11:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner
+        shell: pwsh
+        run: |
+          Write-Host "Disk space BEFORE cleanup:"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}}
+          $toRemove = @(
+            "C:\Android",
+            "C:\Program Files (x86)\Android",
+            "C:\SeleniumWebDrivers",
+            "C:\Strawberry",
+            "C:\tools\ghc*",
+            "C:\ProgramData\chocolatey\lib\ghc*"
+          )
+          foreach ($p in $toRemove) {
+            if (Test-Path $p) {
+              Write-Host "Removing $p ..."
+              Remove-Item $p -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Write-Host "Disk space AFTER cleanup:"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}}
+
+      - name: Ensure MSVC ARM64 cross-compiler is installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath  = & $vswhere -latest -property installationPath
+          $clArm64 = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clArm64) {
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $p = Start-Process -FilePath $installer -ArgumentList "modify","--installPath",$vsPath,"--add","Microsoft.VisualStudio.Component.VC.Tools.ARM64","--quiet","--norestart","--nocache" -Wait -PassThru
+            $clArm64 = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" | Select-Object -First 1
+          }
+          if (-not $clArm64) { throw "Failed to locate Hostx64\arm64\cl.exe" }
+          "CL_DIR=$($clArm64.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build & test-sign td4160hid.sys and sprdsdhc.sys (ARM64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "10.0.26100.6584"
+          New-Item -ItemType Directory -Force -Path C:\wdk\pkgs, C:\drv_out\td4160hid, C:\drv_out\sprdsdhc | Out-Null
+          foreach ($pkg in @("microsoft.windows.wdk.arm64","microsoft.windows.wdk.x64","microsoft.windows.sdk.cpp","microsoft.windows.sdk.cpp.arm64")) {
+            $zip = "C:\wdk\pkgs\$pkg.zip"
+            curl.exe -fsSL -o $zip "https://api.nuget.org/v3-flatcontainer/$pkg/$ver/$pkg.$ver.nupkg"
+            Expand-Archive -Path $zip -DestinationPath "C:\wdk\$pkg" -Force
+            Remove-Item $zip -Force
+          }
+
+          $cl   = "$env:CL_DIR\cl.exe"
+          $link = "$env:CL_DIR\link.exe"
+          $vcRoot = Split-Path (Split-Path (Split-Path $env:CL_DIR))
+          $vcInc  = "$vcRoot\include"
+          $vcLib  = "$vcRoot\lib\arm64"
+
+          $wdkRoot = "C:\wdk\microsoft.windows.wdk.arm64\c"
+          $sdkRoot = "C:\wdk\microsoft.windows.sdk.cpp\c"
+          $wdkX64  = "C:\wdk\microsoft.windows.wdk.x64\c"
+
+          $incKm     = (Get-ChildItem "$wdkRoot\Include\*\km"     | Select-Object -First 1).FullName
+          $incKmCrt  = (Get-ChildItem "$wdkRoot\Include\*\km\crt" | Select-Object -First 1).FullName
+          $incShared = (Get-ChildItem "$sdkRoot\Include\*\shared" | Select-Object -First 1).FullName
+          $incUm     = (Get-ChildItem "$sdkRoot\Include\*\um"     | Select-Object -First 1).FullName
+          $libKm     = (Get-ChildItem "$wdkRoot\Lib\*\km\arm64"   | Select-Object -First 1).FullName
+
+          $fwSrc = Get-Content -Raw "Silicon\Spreadtrum\ums9230\Drivers\SprdTd4160TouchDxe\HdlFirmware01.c"
+          $fwSrc = $fwSrc -replace '#include <Uefi\.h>', '#include <ntddk.h>'
+          $fwSrc = $fwSrc -replace 'CONST UINT8', 'const UCHAR'
+          $fwSrc = $fwSrc -replace 'CONST UINTN', 'const SIZE_T'
+          Set-Content -Path "WindowsDrivers\td4160hid\hdl_fw.c" -Value $fwSrc -NoNewline
+
+          $commonCl = @(
+            "/nologo", "/c", "/O2", "/W3", "/WX-", "/GS-", "/kernel",
+            "/D_ARM64_", "/DARM64", "/D_WIN64", "/DNDIS_WDM=1",
+            "/DNTDDI_VERSION=0x0A00000C", "/D_WIN32_WINNT=0x0A00",
+            "/I$incKm", "/I$incShared", "/I$incKmCrt", "/I$incUm", "/I$vcInc"
+          )
+
+          & $cl @commonCl "/IWindowsDrivers\td4160hid" "/FoC:\drv_out\td4160hid\" `
+            "WindowsDrivers\td4160hid\td4160hid.c" "WindowsDrivers\td4160hid\hdl_fw.c"
+          if ($LASTEXITCODE -ne 0) { throw "td4160hid compile failed" }
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /MACHINE:ARM64 /NODEFAULTLIB `
+            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
+            /OUT:"C:\drv_out\td4160hid\td4160hid.sys" `
+            "C:\drv_out\td4160hid\td4160hid.obj" "C:\drv_out\td4160hid\hdl_fw.obj" hidclass.lib ntoskrnl.lib hal.lib
+          if ($LASTEXITCODE -ne 0) { throw "td4160hid link failed" }
+          Remove-Item "C:\drv_out\td4160hid\*.obj" -Force
+          Copy-Item "WindowsDrivers\td4160hid\td4160hid.inf" "C:\drv_out\td4160hid\td4160hid.inf" -Force
+
+          & $cl @commonCl "/IWindowsDrivers\sprdsdhc" "/FoC:\drv_out\sprdsdhc\" "WindowsDrivers\sprdsdhc\sprdsdhc.c"
+          if ($LASTEXITCODE -ne 0) { throw "sprdsdhc compile failed" }
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /MACHINE:ARM64 /NODEFAULTLIB `
+            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
+            /OUT:"C:\drv_out\sprdsdhc\sprdsdhc.sys" `
+            "C:\drv_out\sprdsdhc\sprdsdhc.obj" storport.lib ntoskrnl.lib hal.lib
+          if ($LASTEXITCODE -ne 0) { throw "sprdsdhc link failed" }
+          Remove-Item "C:\drv_out\sprdsdhc\*.obj" -Force
+          Copy-Item "WindowsDrivers\sprdsdhc\sprdsdhc.inf" "C:\drv_out\sprdsdhc\sprdsdhc.inf" -Force
+
+          $inf2cat = Get-ChildItem "$wdkX64\bin" -Recurse -Filter "inf2cat.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=X6525 WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256
+          Export-Certificate -Cert $cert -FilePath "C:\drv_out\x6525-test.cer" -Force | Out-Null
+
+          foreach ($d in @("td4160hid", "sprdsdhc")) {
+            $dir = "C:\drv_out\$d"
+            if ($inf2cat) { & $inf2cat.FullName "/driver:$dir" "/os:10_VB_ARM64" }
+            if ($signtool) {
+              Get-ChildItem "$dir\*.sys","$dir\*.cat" -ErrorAction SilentlyContinue | ForEach-Object {
+                & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint $_.FullName
+                if ($LASTEXITCODE -ne 0) { throw "signtool failed" }
+              }
+            }
+          }
+          Remove-Item C:\wdk -Recurse -Force
+
+      - name: Download & convert official Windows 11 23H2 ARM64 via UUP Dump
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $uuid = "${{ inputs.uup_uuid }}"
+          if ([string]::IsNullOrWhiteSpace($uuid)) { $uuid = "24a862ea-4c82-4662-abc5-f8e164351990" }
+
+          New-Item -ItemType Directory -Force -Path C:\uup | Out-Null
+          $zipUrl = "https://uupdump.net/get.php?id=$uuid&pack=en-us&edition=professional&autodl=2"
+          Write-Host "Fetching UUP converter package for $uuid ..."
+          curl.exe -fsSL -o C:\uup\uup.zip $zipUrl
+          Expand-Archive -Path C:\uup\uup.zip -DestinationPath C:\uup -Force
+          Remove-Item C:\uup\uup.zip -Force
+
+          # Configure fast, clean ARM64 install.wim conversion (no ISO, no WinRE, no LCU cross-arch stall, no bloat apps)
+          $cfg = Get-Content -Raw C:\uup\ConvertConfig.ini
+          $cfg = $cfg -replace '(?m)^AutoStart\s*=.*$',  'AutoStart    =1'
+          $cfg = $cfg -replace '(?m)^AddUpdates\s*=.*$', 'AddUpdates   =0'
+          $cfg = $cfg -replace '(?m)^SkipISO\s*=.*$',    'SkipISO      =1'
+          $cfg = $cfg -replace '(?m)^SkipWinRE\s*=.*$',  'SkipWinRE    =1'
+          $cfg = $cfg -replace '(?m)^SkipApps\s*=.*$',   'SkipApps     =1'
+          $cfg = $cfg -replace '(?m)^AutoExit\s*=.*$',   'AutoExit     =1'
+          $cfg = $cfg -replace '(?m)^wim2esd\s*=.*$',    'wim2esd      =0'
+          Set-Content -Path C:\uup\ConvertConfig.ini -Value $cfg -Encoding ASCII
+
+          # Strip interactive pause from uup_download_windows.cmd
+          $cmd = Get-Content -Raw C:\uup\uup_download_windows.cmd
+          $cmd = $cmd -replace '(?mi)^\s*pause\b.*$', 'rem pause'
+          Set-Content -Path C:\uup\uup_download_windows.cmd -Value $cmd -Encoding ASCII
+
+          Write-Host "Running UUP download & WIM conversion..."
+          Push-Location C:\uup
+          cmd.exe /c "uup_download_windows.cmd 49127c4b-02dc-482e-ac4f-ec4d659b7547"
+          $rc = $LASTEXITCODE
+          Pop-Location
+          Write-Host "uup_download_windows exit code: $rc"
+
+          $wim = Get-ChildItem C:\uup -Recurse -Filter "install.wim" | Select-Object -First 1
+          if (-not $wim) { throw "install.wim not found after UUP conversion!" }
+          Write-Host "Built install.wim: $($wim.FullName) ($([math]::Round($wim.Length/1GB,2)) GB)"
+          "INSTALL_WIM=$($wim.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+          # Clean raw UUP downloads immediately to maximize space for mounting
+          if (Test-Path C:\uup\UUPs) { Remove-Item C:\uup\UUPs -Recurse -Force }
+          Get-PSDrive C | Format-Table Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}}
+
+      - name: Inject X6525 drivers, registry tweaks & OOBE-bypass unattend.xml
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wim = $env:INSTALL_WIM
+          $mnt = "C:\w11_mnt"
+          New-Item -ItemType Directory -Force -Path $mnt | Out-Null
+
+          dism /Get-WimInfo /WimFile:"$wim"
+          dism /Mount-Image /ImageFile:"$wim" /Index:1 /MountDir:"$mnt"
+          if ($LASTEXITCODE -ne 0) { throw "dism Mount-Image failed" }
+
+          # Inject boot-start eMMC (sprdsdhc) + HID Touchscreen (td4160hid)
+          dism /Image:"$mnt" /Add-Driver /Driver:"C:\drv_out\sprdsdhc\sprdsdhc.inf" /ForceUnsigned
+          if ($LASTEXITCODE -ne 0) { throw "Add-Driver sprdsdhc failed" }
+          dism /Image:"$mnt" /Add-Driver /Driver:"C:\drv_out\td4160hid\td4160hid.inf" /ForceUnsigned
+          if ($LASTEXITCODE -ne 0) { throw "Add-Driver td4160hid failed" }
+
+          # Offline SYSTEM hive tweaks
+          reg load HKLM\W11_SYS "$mnt\Windows\System32\config\SYSTEM"
+          if ($LASTEXITCODE -ne 0) { throw "reg load SYSTEM failed" }
+          reg add "HKLM\W11_SYS\ControlSet001\Services\partmgr\Parameters" /v SanPolicy /t REG_DWORD /d 1 /f
+          reg add "HKLM\W11_SYS\ControlSet001\Control\CrashControl" /v AutoReboot /t REG_DWORD /d 0 /f
+          reg add "HKLM\W11_SYS\ControlSet001\Control\CrashControl" /v DisplayParameters /t REG_DWORD /d 1 /f
+          reg add "HKLM\W11_SYS\ControlSet001\Control\BitLocker" /v PreventDeviceEncryption /t REG_DWORD /d 1 /f
+          reg unload HKLM\W11_SYS
+          if ($LASTEXITCODE -ne 0) { throw "reg unload SYSTEM failed" }
+
+          # Offline SOFTWARE hive tweaks (OOBE bypass + automatic touch keyboard)
+          reg load HKLM\W11_SW "$mnt\Windows\System32\config\SOFTWARE"
+          if ($LASTEXITCODE -ne 0) { throw "reg load SOFTWARE failed" }
+          reg add "HKLM\W11_SW\Microsoft\Windows\CurrentVersion\OOBE" /v BypassNRO /t REG_DWORD /d 1 /f
+          reg add "HKLM\W11_SW\Microsoft\TabletTip\1.7" /v EnableDesktopModeAutoInvoke /t REG_DWORD /d 1 /f
+          reg add "HKLM\W11_SW\Microsoft\TabletTip\1.7" /v TipbandDesiredVisibility /t REG_DWORD /d 1 /f
+          reg unload HKLM\W11_SW
+          if ($LASTEXITCODE -ne 0) { throw "reg unload SOFTWARE failed" }
+
+          # Drop ARM64 unattend.xml so first boot skips OOBE/MSA/Wi-Fi and auto-logs into desktop with touch keyboard
+          $panther = "$mnt\Windows\Panther"
+          New-Item -ItemType Directory -Force -Path $panther | Out-Null
+          $unattend = @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+            <settings pass="specialize">
+              <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+                <ComputerName>X6525-WIN11</ComputerName>
+                <TimeZone>UTC</TimeZone>
+              </component>
+            </settings>
+            <settings pass="oobeSystem">
+              <component name="Microsoft-Windows-International-Core" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+                <InputLocale>en-US</InputLocale>
+                <SystemLocale>en-US</SystemLocale>
+                <UILanguage>en-US</UILanguage>
+                <UserLocale>en-US</UserLocale>
+              </component>
+              <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+                <OOBE>
+                  <HideEULAPage>true</HideEULAPage>
+                  <HideLocalAccountScreen>true</HideLocalAccountScreen>
+                  <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
+                  <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+                  <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
+                  <ProtectYourPC>3</ProtectYourPC>
+                </OOBE>
+                <UserAccounts>
+                  <LocalAccounts>
+                    <LocalAccount wcm:action="add">
+                      <Name>X6525</Name>
+                      <DisplayName>X6525</DisplayName>
+                      <Group>Administrators</Group>
+                      <Password>
+                        <Value></Value>
+                        <PlainText>true</PlainText>
+                      </Password>
+                    </LocalAccount>
+                  </LocalAccounts>
+                </UserAccounts>
+                <AutoLogon>
+                  <Enabled>true</Enabled>
+                  <LogonCount>1</LogonCount>
+                  <Username>X6525</Username>
+                  <Password>
+                    <Value></Value>
+                    <PlainText>true</PlainText>
+                  </Password>
+                </AutoLogon>
+                <FirstLogonCommands>
+                  <SynchronousCommand wcm:action="add">
+                    <Order>1</Order>
+                    <CommandLine>reg add HKCU\Software\Microsoft\TabletTip\1.7 /v EnableDesktopModeAutoInvoke /t REG_DWORD /d 1 /f</CommandLine>
+                    <Description>Enable Touch Keyboard Auto-Invoke</Description>
+                  </SynchronousCommand>
+                  <SynchronousCommand wcm:action="add">
+                    <Order>2</Order>
+                    <CommandLine>reg add HKCU\Software\Microsoft\TabletTip\1.7 /v TipbandDesiredVisibility /t REG_DWORD /d 1 /f</CommandLine>
+                    <Description>Show Touch Keyboard Taskbar Button</Description>
+                  </SynchronousCommand>
+                </FirstLogonCommands>
+              </component>
+            </settings>
+          </unattend>
+          '@
+          Set-Content -Path "$panther\unattend.xml" -Value $unattend -Encoding UTF8
+
+          dism /Unmount-Image /MountDir:"$mnt" /Commit
+          if ($LASTEXITCODE -ne 0) { throw "dism Unmount-Image failed" }
+
+      - name: Optimize, split into <=1.4GB SWMs & stage 1-click installer script
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path C:\out | Out-Null
+
+          dism /Export-Image /SourceImageFile:"$env:INSTALL_WIM" /SourceIndex:1 /DestinationImageFile:"C:\out\install_opt.wim" /Compress:max
+          if ($LASTEXITCODE -ne 0) { throw "dism Export-Image failed" }
+          Remove-Item "$env:INSTALL_WIM" -Force
+
+          dism /Split-Image /ImageFile:"C:\out\install_opt.wim" /SWMFile:"C:\out\install.swm" /FileSize:1400
+          if ($LASTEXITCODE -ne 0) { throw "dism Split-Image failed" }
+          Remove-Item "C:\out\install_opt.wim" -Force
+
+          $installCmd = @(
+            "@echo off",
+            "setlocal enabledelayedexpansion",
+            "echo === Infinix X6525 Windows 11 ARM64 Auto-Installer ===",
+            "set WINDRV=",
+            "set ESPDRV=",
+            "for %%d in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do (",
+            "  if exist %%d:\install.swm set WINDRV=%%d:",
+            "  if exist %%d:\EMMC_OK.TXT set ESPDRV=%%d:",
+            "  if not defined ESPDRV if exist %%d:\EFI\Boot\bootaa64.efi set ESPDRV=%%d:",
+            ")",
+            "if not defined WINDRV (echo ERROR: install.swm not found on any volume! & ping -n 61 127.0.0.1 >nul & exit /b 1)",
+            "if not defined ESPDRV (echo ERROR: WINESP / EMMC_OK.TXT not found! & ping -n 61 127.0.0.1 >nul & exit /b 1)",
+            "echo Target Windows volume: %WINDRV%",
+            "echo Target EFI ESP volume: %ESPDRV%",
+            "echo Applying Windows 11 ARM64 image to %WINDRV%\ ... (takes ~4-8 min)",
+            "dism /Apply-Image /ImageFile:%WINDRV%\install.swm /SWMFile:%WINDRV%\install*.swm /Index:1 /ApplyDir:%WINDRV%\",
+            "if errorlevel 1 (echo ERROR: dism /Apply-Image failed! & ping -n 61 127.0.0.1 >nul & exit /b 1)",
+            "echo Writing UEFI boot files to %ESPDRV% ...",
+            "bcdboot %WINDRV%\Windows /s %ESPDRV% /f UEFI",
+            "if errorlevel 1 (echo ERROR: bcdboot failed! & ping -n 61 127.0.0.1 >nul & exit /b 1)",
+            "echo Configuring X6525 BCD flags (numproc=1, testsigning=on) ...",
+            "bcdedit /store %ESPDRV%\EFI\Microsoft\Boot\BCD /set {default} numproc 1",
+            "bcdedit /store %ESPDRV%\EFI\Microsoft\Boot\BCD /set {default} testsigning on",
+            "bcdedit /store %ESPDRV%\EFI\Microsoft\Boot\BCD /set {default} nointegritychecks on",
+            "bcdedit /store %ESPDRV%\EFI\Microsoft\Boot\BCD /set {default} highestmode yes",
+            "bcdedit /store %ESPDRV%\EFI\Microsoft\Boot\BCD /set {default} bootstatuspolicy IgnoreAllFailures",
+            "bcdedit /store %ESPDRV%\EFI\Microsoft\Boot\BCD /set {default} recoveryenabled no",
+            "bcdedit /store %ESPDRV%\EFI\Microsoft\Boot\BCD /set {bootmgr} testsigning on",
+            "bcdedit /store %ESPDRV%\EFI\Microsoft\Boot\BCD /set {bootmgr} nointegritychecks on",
+            "ren %WINDRV%\install_win11.cmd install_win11.done",
+            "echo.",
+            "echo =========================================================",
+            "echo  INSTALL COMPLETE! Rebooting in 15 seconds...",
+            "echo  Boot slot_a -^> WINESP -^> EFI\Microsoft\Boot\bootmgfw.efi",
+            "echo =========================================================",
+            "ping -n 16 127.0.0.1 >nul",
+            "wpeutil reboot"
+          )
+          Set-Content -Path "C:\out\install_win11.cmd" -Value ($installCmd -join "`r`n") -Encoding ASCII
+          Get-ChildItem C:\out | Format-Table Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,1)}}
+
+      - name: Publish split SWM + installer script to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ inputs.release_tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "win11-arm64-x6525" }
+
+          $ErrorActionPreference = "Continue"
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete $tag --yes
+          }
+          git push --delete origin $tag 2>$null
+          $ErrorActionPreference = "Stop"
+          $files = (Get-ChildItem C:\out\* | ForEach-Object { $_.FullName })
+          gh release create $tag @files `
+            --title "Windows 11 ARM64 Pre-Injected Image (X6525)" `
+            --notes "Pre-injected Windows 11 22H2/23H2 ARM64 Pro with sprdsdhc.sys (StartType=0), td4160hid.sys, SanPolicy=1, CrashControl, and OOBE-bypass unattend.xml + 1-click install_win11.cmd."

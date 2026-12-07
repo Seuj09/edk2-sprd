@@ -208,7 +208,7 @@ jobs:
           reg unload HKLM\WINPE_SYS
           if ($LASTEXITCODE -ne 0) { throw "reg unload SYSTEM failed" }
 
-          # Auto-run diskpart + volume + R/W check on WINESP
+          # Auto-run diskpart + volume check + hands-free Windows 11 installer trigger
           $startnetLines = @(
             "@echo off",
             "wpeinit",
@@ -216,9 +216,7 @@ jobs:
             "echo list disk | diskpart",
             "echo === [2] Volumes ===",
             "echo list vol | diskpart",
-            "echo === [3] Disk 0 Detail ===",
-            "(echo select disk 0 & echo detail disk) | diskpart",
-            "for %%d in (C D E F G H) do if exist %%d:\EMMC_OK.TXT (echo *** WINESP MOUNTED ON %%d: *** & echo WIN_RW_OK > %%d:\WIN_RW_OK.TXT & type %%d:\WIN_RW_OK.TXT)"
+            "for %%d in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %%d:\install_win11.cmd call %%d:\install_win11.cmd"
           )
           Set-Content -Path "$mnt\Windows\System32\startnet.cmd" -Value ($startnetLines -join "`r`n") -Encoding ASCII
 
