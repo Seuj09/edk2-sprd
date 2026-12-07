@@ -68,7 +68,7 @@
 [0001]                           Reserved : 00
 
 
-[0004]              Flags (decoded below) : 00300030
+[0004]              Flags (decoded below) : 00100030
    WBINVD instruction is operational (V1) : 0
            WBINVD flushes all caches (V1) : 0
                  All CPUs support C1 (V1) : 0
@@ -90,7 +90,7 @@
               Use APIC Cluster Model (V4) : 0
   Use APIC Physical Destination Mode (V4) : 0
                     Hardware Reduced (V5) : 1
-                   Low Power S0 Idle (V5) : 1
+                   Low Power S0 Idle (V5) : 0
 
 [0012]                     Reset Register : [Generic Address Structure]
 [0001]                           Space ID : 00

@@ -1,0 +1,208 @@
+name: Build X6525 ARM64 Windows Drivers (Fast)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'WindowsDrivers/**'
+      - '.github/workflows/drivers-arm64.yml'
+  workflow_dispatch:
+
+jobs:
+  build-drivers:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure MSVC ARM64 cross-compiler is installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath  = & $vswhere -latest -property installationPath
+          $clArm64 = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $clArm64) {
+            Write-Host "Installing MSVC ARM64 build tools..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $p = Start-Process -FilePath $installer -ArgumentList "modify","--installPath",$vsPath,"--add","Microsoft.VisualStudio.Component.VC.Tools.ARM64","--quiet","--norestart","--nocache" -Wait -PassThru
+            Write-Host "vs_installer exit code: $($p.ExitCode)"
+            $clArm64 = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\arm64\cl.exe" | Select-Object -First 1
+          }
+          if (-not $clArm64) { throw "Failed to locate Hostx64\arm64\cl.exe" }
+          "CL_DIR=$($clArm64.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Download WDK & SDK ARM64 NuGet packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "10.0.26100.6584"
+          New-Item -ItemType Directory -Force -Path C:\wdk\pkgs | Out-Null
+          $pkgs = @(
+            "microsoft.windows.wdk.arm64",
+            "microsoft.windows.wdk.x64",
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.arm64"
+          )
+          foreach ($pkg in $pkgs) {
+            $zip = "C:\wdk\pkgs\$pkg.zip"
+            $dst = "C:\wdk\$pkg"
+            $url = "https://api.nuget.org/v3-flatcontainer/$pkg/$ver/$pkg.$ver.nupkg"
+            curl.exe -fsSL -o $zip $url
+            Expand-Archive -Path $zip -DestinationPath $dst -Force
+          }
+
+      - name: Build & test-sign all X6525 ARM64 drivers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cl   = "$env:CL_DIR\cl.exe"
+          $link = "$env:CL_DIR\link.exe"
+          $vcRoot = Split-Path (Split-Path (Split-Path $env:CL_DIR))
+          $vcInc  = "$vcRoot\include"
+          $vcLib  = "$vcRoot\lib\arm64"
+
+          $wdkRoot = "C:\wdk\microsoft.windows.wdk.arm64\c"
+          $sdkRoot = "C:\wdk\microsoft.windows.sdk.cpp\c"
+          $wdkX64  = "C:\wdk\microsoft.windows.wdk.x64\c"
+
+          $incKm     = (Get-ChildItem "$wdkRoot\Include\*\km"     | Select-Object -First 1).FullName
+          $incKmCrt  = (Get-ChildItem "$wdkRoot\Include\*\km\crt" | Select-Object -First 1).FullName
+          $incShared = (Get-ChildItem "$sdkRoot\Include\*\shared" | Select-Object -First 1).FullName
+          $incUm     = (Get-ChildItem "$sdkRoot\Include\*\um"     | Select-Object -First 1).FullName
+          $libKm     = (Get-ChildItem "$wdkRoot\Lib\*\km\arm64"   | Select-Object -First 1).FullName
+
+          New-Item -ItemType Directory -Force -Path C:\drv_out\td4160hid, C:\drv_out\sprdsdhc, C:\drv_out\sprdbatt | Out-Null
+
+          # Generate Win32-compatible HDL firmware source from UEFI HdlFirmware01.c
+          $fwSrc = Get-Content -Raw "Silicon\Spreadtrum\ums9230\Drivers\SprdTd4160TouchDxe\HdlFirmware01.c"
+          $fwSrc = $fwSrc -replace '#include <Uefi\.h>', '#include <ntddk.h>'
+          $fwSrc = $fwSrc -replace 'CONST UINT8', 'const UCHAR'
+          $fwSrc = $fwSrc -replace 'CONST UINTN', 'const SIZE_T'
+          Set-Content -Path "WindowsDrivers\td4160hid\hdl_fw.c" -Value $fwSrc -NoNewline
+
+          $commonCl = @(
+            "/nologo", "/c", "/O2", "/W3", "/WX-", "/GS-", "/kernel",
+            "/D_ARM64_", "/DARM64", "/D_WIN64", "/DNDIS_WDM=1",
+            "/DNTDDI_VERSION=0x0A00000C", "/D_WIN32_WINNT=0x0A00",
+            "/I$incKm", "/I$incShared", "/I$incKmCrt", "/I$incUm", "/I$vcInc"
+          )
+
+          # --- 1. td4160hid.sys (WDM HID Touchscreen) ---
+          Write-Host "Compiling td4160hid.sys..."
+          & $cl @commonCl "/IWindowsDrivers\td4160hid" "/FoC:\drv_out\td4160hid\" `
+            "WindowsDrivers\td4160hid\td4160hid.c" `
+            "WindowsDrivers\td4160hid\hdl_fw.c"
+          if ($LASTEXITCODE -ne 0) { throw "td4160hid compile failed" }
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /MACHINE:ARM64 /NODEFAULTLIB `
+            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE `
+            /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
+            /OUT:"C:\drv_out\td4160hid\td4160hid.sys" `
+            "C:\drv_out\td4160hid\td4160hid.obj" "C:\drv_out\td4160hid\hdl_fw.obj" `
+            hidclass.lib ntoskrnl.lib hal.lib
+          if ($LASTEXITCODE -ne 0) { throw "td4160hid link failed" }
+          Remove-Item "C:\drv_out\td4160hid\*.obj" -Force
+          Copy-Item "WindowsDrivers\td4160hid\td4160hid.inf" "C:\drv_out\td4160hid\td4160hid.inf" -Force
+
+          # --- 2. sprdsdhc.sys (Virtual Storport eMMC) ---
+          Write-Host "Compiling sprdsdhc.sys..."
+          & $cl @commonCl "/IWindowsDrivers\sprdsdhc" "/FoC:\drv_out\sprdsdhc\" `
+            "WindowsDrivers\sprdsdhc\sprdsdhc.c"
+          if ($LASTEXITCODE -ne 0) { throw "sprdsdhc compile failed" }
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /MACHINE:ARM64 /NODEFAULTLIB `
+            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE `
+            /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
+            /OUT:"C:\drv_out\sprdsdhc\sprdsdhc.sys" `
+            "C:\drv_out\sprdsdhc\sprdsdhc.obj" `
+            storport.lib ntoskrnl.lib hal.lib
+          if ($LASTEXITCODE -ne 0) { throw "sprdsdhc link failed" }
+          Remove-Item "C:\drv_out\sprdsdhc\*.obj" -Force
+          Copy-Item "WindowsDrivers\sprdsdhc\sprdsdhc.inf" "C:\drv_out\sprdsdhc\sprdsdhc.inf" -Force
+
+          # --- 3. sprdbatt.sys (WDM SC2730 Battery Miniclass) ---
+          Write-Host "Compiling sprdbatt.sys..."
+          & $cl @commonCl "/IWindowsDrivers\sprdbatt" "/FoC:\drv_out\sprdbatt\" `
+            "WindowsDrivers\sprdbatt\sprdbatt.c"
+          if ($LASTEXITCODE -ne 0) { throw "sprdbatt compile failed" }
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /MACHINE:ARM64 /NODEFAULTLIB `
+            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE `
+            /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
+            /OUT:"C:\drv_out\sprdbatt\sprdbatt.sys" `
+            "C:\drv_out\sprdbatt\sprdbatt.obj" `
+            battc.lib ntoskrnl.lib hal.lib
+          if ($LASTEXITCODE -ne 0) { throw "sprdbatt link failed" }
+          Remove-Item "C:\drv_out\sprdbatt\*.obj" -Force
+          Copy-Item "WindowsDrivers\sprdbatt\sprdbatt.inf" "C:\drv_out\sprdbatt\sprdbatt.inf" -Force
+
+          # --- Generate catalogs & test-sign ---
+          $inf2cat = Get-ChildItem "$wdkX64\bin" -Recurse -Filter "inf2cat.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=X6525 WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256
+          Export-Certificate -Cert $cert -FilePath "C:\drv_out\x6525-test.cer" -Force | Out-Null
+
+          foreach ($d in @("td4160hid", "sprdsdhc", "sprdbatt")) {
+            $dir = "C:\drv_out\$d"
+            if ($inf2cat) {
+              & $inf2cat.FullName "/driver:$dir" "/os:10_VB_ARM64"
+            }
+            if ($signtool) {
+              Get-ChildItem "$dir\*.sys","$dir\*.cat" -ErrorAction SilentlyContinue | ForEach-Object {
+                & $signtool.FullName sign /fd SHA256 /s My /sha1 $cert.Thumbprint $_.FullName
+                if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($_.FullName)" }
+              }
+            }
+            Get-ChildItem $dir
+          }
+
+          # --- Create one-click Windows 11 install script ---
+          $installCmd = @(
+            "@echo off",
+            "echo === X6525 Windows 11 ARM64 Driver Installer ===",
+            "echo [1/3] Trusting X6525 test-signing certificate...",
+            "certutil -addstore -f Root ""%~dp0x6525-test.cer""",
+            "certutil -addstore -f TrustedPublisher ""%~dp0x6525-test.cer""",
+            "echo [2/3] Installing SC2730 Battery Driver (sprdbatt.sys)...",
+            "pnputil /add-driver ""%~dp0sprdbatt\sprdbatt.inf"" /install",
+            "echo [3/3] Done! Check taskbar battery icon or Device Manager -> Batteries.",
+            "pause"
+          )
+          Set-Content -Path "C:\drv_out\install_battery.cmd" -Value ($installCmd -join "`r`n") -Encoding ASCII
+
+          # --- Also create safe multi-entry SMP BCD setup script ---
+          $smpCmd = @(
+            "@echo off",
+            "echo === X6525 Safe Multi-Entry SMP BCD Setup ===",
+            "echo Keeping current 1-core entry as safe default and adding 6-core (A55) + 8-core (A55+A75) entries...",
+            "bcdedit /set {bootmgr} displaybootmenu yes",
+            "bcdedit /set {bootmgr} timeout 5",
+            "bcdedit /set {current} description ""Windows 11 ARM64 (1 Core Safe)""",
+            "for /f ""tokens=2 delims={}"" %%i in ('bcdedit /copy {current} /d ""Windows 11 ARM64 (6 Cores A55)""') do set GUID6={%%i}",
+            "echo Created 6-core BCD entry: %GUID6%",
+            "bcdedit /set %GUID6% numproc 6",
+            "bcdedit /set %GUID6% testsigning on",
+            "bcdedit /set %GUID6% nointegritychecks on",
+            "for /f ""tokens=2 delims={}"" %%i in ('bcdedit /copy {current} /d ""Windows 11 ARM64 (8 Cores SMP)""') do set GUID8={%%i}",
+            "echo Created 8-core BCD entry: %GUID8%",
+            "bcdedit /set %GUID8% numproc 8",
+            "bcdedit /set %GUID8% testsigning on",
+            "bcdedit /set %GUID8% nointegritychecks on",
+            "bcdedit /enum /v",
+            "echo.",
+            "echo Reboot after flashing the updated boot_a UEFI image and pick '8 Cores SMP' (or '6 Cores A55')!",
+            "pause"
+          )
+          Set-Content -Path "C:\drv_out\setup_smp_bcd.cmd" -Value ($smpCmd -join "`r`n") -Encoding ASCII
+
+          Compress-Archive -Path "C:\drv_out\*" -DestinationPath "C:\x6525-drivers-arm64.zip" -Force
+          Get-Item "C:\x6525-drivers-arm64.zip" | Format-List Name, Length
+
+      - name: Upload X6525 ARM64 drivers artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: x6525-drivers-arm64
+          path: |
+            C:\x6525-drivers-arm64.zip
+            C:\drv_out\sprdbatt\*
+            C:\drv_out\x6525-test.cer
+            C:\drv_out\install_battery.cmd
+            C:\drv_out\setup_smp_bcd.cmd

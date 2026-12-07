@@ -1,0 +1,50 @@
+;
+; sprdbatt.inf - Unisoc SC2730 PMIC / FGU Battery Miniclass Driver
+; Target: Infinix Smart 8 (X6525 / UMS9230) - Windows 11 ARM64
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Battery
+ClassGuid   = {72631E54-78A4-11D0-BCF7-00AA00B7B32A}
+Provider    = %ProviderName%
+DriverVer   = 12/07/2026,1.0.0.0
+CatalogFile = sprdbatt.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+sprdbatt.sys = 1,,
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = SprdBatt_Inst, ACPI\SPRD2730
+
+[SprdBatt_Inst.NT]
+CopyFiles = SprdBatt_CopyFiles
+
+[SprdBatt_CopyFiles]
+sprdbatt.sys
+
+[SprdBatt_Inst.NT.Services]
+AddService = sprdbatt, 0x00000002, SprdBatt_Service_Inst
+
+[SprdBatt_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %12%\sprdbatt.sys
+
+[Strings]
+ProviderName = "Infinix X6525 WoA"
+DiskName     = "Unisoc SC2730 Battery Installation Disk"
+DeviceDesc   = "Unisoc SC2730 PMIC Battery (X6525)"
+ServiceDesc  = "Unisoc SC2730 FGU Battery Miniclass Driver"

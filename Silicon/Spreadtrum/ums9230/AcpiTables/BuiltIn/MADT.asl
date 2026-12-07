@@ -11,7 +11,7 @@
  * GICv3:
  *   GICD : 0x10000000  size 0x20000
  *   GICR : 0x10040000  stride 0x20000 x8 = total 0x100000
- *   GICv2m MSI : 0x10000000 (v2m@0, offset 0 from GICD)
+ *   GIC Maintenance IRQ : PPI 9 -> GSIV 25 (0x19)
  *
  * PMU SPI: DTS <0x00 0x70..0x77 0x04>
  *   GSIV = intnum + 32  →  144(0x90)..151(0x97)
@@ -19,7 +19,7 @@
  */
 
 [0004]                          Signature : "APIC"
-[0004]                       Table Length : 000002EC
+[0004]                       Table Length : 000002D4
 [0001]                           Revision : 05
 [0001]                           Checksum : 00
 [0006]                             Oem ID : "SPRD  "
@@ -53,7 +53,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000000
+[0004]              Virtual GIC Interrupt : 00000019
 [0008]         Redistributor Base Address : 0000000010040000
 [0008]                          ARM MPIDR : 0000000000000000
 [0001]                   Efficiency Class : 00
@@ -82,7 +82,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000000
+[0004]              Virtual GIC Interrupt : 00000019
 [0008]         Redistributor Base Address : 0000000010060000
 [0008]                          ARM MPIDR : 0000000000000100
 [0001]                   Efficiency Class : 00
@@ -111,7 +111,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000000
+[0004]              Virtual GIC Interrupt : 00000019
 [0008]         Redistributor Base Address : 0000000010080000
 [0008]                          ARM MPIDR : 0000000000000200
 [0001]                   Efficiency Class : 00
@@ -140,7 +140,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000000
+[0004]              Virtual GIC Interrupt : 00000019
 [0008]         Redistributor Base Address : 00000000100A0000
 [0008]                          ARM MPIDR : 0000000000000300
 [0001]                   Efficiency Class : 00
@@ -169,7 +169,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000000
+[0004]              Virtual GIC Interrupt : 00000019
 [0008]         Redistributor Base Address : 00000000100C0000
 [0008]                          ARM MPIDR : 0000000000000400
 [0001]                   Efficiency Class : 00
@@ -198,7 +198,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000000
+[0004]              Virtual GIC Interrupt : 00000019
 [0008]         Redistributor Base Address : 00000000100E0000
 [0008]                          ARM MPIDR : 0000000000000500
 [0001]                   Efficiency Class : 00
@@ -227,7 +227,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000000
+[0004]              Virtual GIC Interrupt : 00000019
 [0008]         Redistributor Base Address : 0000000010100000
 [0008]                          ARM MPIDR : 0000000000000600
 [0001]                   Efficiency Class : 01
@@ -256,7 +256,7 @@
 [0008]                       Base Address : 0000000000000000
 [0008]           Virtual GIC Base Address : 0000000000000000
 [0008]        Hypervisor GIC Base Address : 0000000000000000
-[0004]              Virtual GIC Interrupt : 00000000
+[0004]              Virtual GIC Interrupt : 00000019
 [0008]         Redistributor Base Address : 0000000010120000
 [0008]                          ARM MPIDR : 0000000000000700
 [0001]                   Efficiency Class : 01
@@ -277,22 +277,6 @@
 [0004]                     Interrupt Base : 00000000
 [0001]                            Version : 03
 [0003]                           Reserved : 000000
-
-/*
- * ================================================================
- * GIC MSI Frame (GICv2m): v2m@0, offset 0 from GICD → 0x10000000
- * SPI Count/Base = 0 表示从 MSI_TYPER 寄存器自动读取
- * ================================================================
- */
-[0001]                      Subtable Type : 0D
-[0001]                             Length : 18
-[0002]                           Reserved : 0000
-[0004]                       MSI Frame ID : 00000000
-[0008]                       Base Address : 0000000010000000
-[0004]              Flags (decoded below) : 00000000
-                               Select SPI : 0
-[0002]                          SPI Count : 0000
-[0002]                           SPI Base : 0000
 
 /*
  * ================================================================
