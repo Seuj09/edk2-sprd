@@ -208,15 +208,30 @@ jobs:
           reg unload HKLM\WINPE_SYS
           if ($LASTEXITCODE -ne 0) { throw "reg unload SYSTEM failed" }
 
-          # Auto-run diskpart + volume check + hands-free Windows 11 installer trigger
+          # Auto-assign S: (p48 WINESP) & W: (p74 WINDOWS) since p1..p23 RAW Basic Data eat C:-Z:
+          $dpAssign = @(
+            "select disk 0",
+            "select partition 48",
+            "assign letter=S noerr",
+            "select partition 74",
+            "assign letter=W noerr"
+          )
+          Set-Content -Path "$mnt\Windows\System32\assign_sw.txt" -Value ($dpAssign -join "`r`n") -Encoding ASCII
+
+          # Auto-run diskpart + free S:/W: if held by RAW Android partitions + assign p48/p74 + launch installer
           $startnetLines = @(
             "@echo off",
             "wpeinit",
             "echo === [1] Disks ===",
             "echo list disk | diskpart",
-            "echo === [2] Volumes ===",
-            "echo list vol | diskpart",
-            "for %%d in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %%d:\install_win11.cmd call %%d:\install_win11.cmd"
+            "echo === [2] Free S:/W: and assign p48(WINESP)->S: p74(WINDOWS)->W: ===",
+            "(echo select volume S & echo remove letter=S noerr) | diskpart",
+            "(echo select volume W & echo remove letter=W noerr) | diskpart",
+            "diskpart /s X:\Windows\System32\assign_sw.txt",
+            "echo === [3] Check S: and W: ===",
+            "dir S:\",
+            "dir W:\",
+            "if exist W:\install_win11.cmd call W:\install_win11.cmd"
           )
           Set-Content -Path "$mnt\Windows\System32\startnet.cmd" -Value ($startnetLines -join "`r`n") -Encoding ASCII
 
