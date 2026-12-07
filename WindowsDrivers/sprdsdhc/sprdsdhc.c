@@ -756,32 +756,45 @@ static UCHAR HandleScsiCmd(PSPRD_EMMC_EXT Dev, PSCSI_REQUEST_BLOCK Srb)
     }
 }
 
-/* ---------- Virtual Storport Miniport Callbacks ---------- */
+/* ---------- Storport Miniport Callbacks (Virtual + Physical PNPBus) ---------- */
 
-static ULONG SprdHwFindAdapter(
+static PDRIVER_ADD_DEVICE gStorPortAddDevice = NULL;
+
+static NTSTATUS SprdAddDeviceWrapper(PDRIVER_OBJECT DriverObject, PDEVICE_OBJECT Pdo)
+{
+    INTERFACE_TYPE BusType = InterfaceTypeUndefined;
+    ULONG          RetLen  = 0;
+    NTSTATUS       Status;
+
+    if (NT_SUCCESS(IoGetDeviceProperty(Pdo, DevicePropertyLegacyBusType, sizeof(BusType), &BusType, &RetLen))) {
+        DiagWrite(L"PdoBusType", (ULONG)BusType);
+    } else {
+        DiagWrite(L"PdoBusType", 0xFFFFFFFFUL);
+    }
+
+    Status = gStorPortAddDevice(DriverObject, Pdo);
+    DiagWrite(L"AddStatus", (ULONG)Status);
+    return Status;
+}
+
+static ULONG SprdFindAdapterCommon(
     PVOID                           DeviceExtension,
-    PVOID                           HwContext,
-    PVOID                           BusInformation,
-    PVOID                           LowerDevice,
-    PCHAR                           ArgumentString,
     PPORT_CONFIGURATION_INFORMATION ConfigInfo,
-    PBOOLEAN                        Again
+    PBOOLEAN                        Again,
+    BOOLEAN                         IsVirtual
     )
 {
     PSPRD_EMMC_EXT   Dev = (PSPRD_EMMC_EXT)DeviceExtension;
     PHYSICAL_ADDRESS Pa, LowAddr, HighAddr, BoundAddr;
 
-    UNREFERENCED_PARAMETER(HwContext);
-    UNREFERENCED_PARAMETER(BusInformation);
-    UNREFERENCED_PARAMETER(LowerDevice);
-    UNREFERENCED_PARAMETER(ArgumentString);
     if (Again != NULL) *Again = FALSE;
 
     SprdZeroMemory(Dev, sizeof(*Dev));
     KeInitializeSpinLock(&Dev->IoLock);
     DiagWrite(L"Stage", 2);
+    DiagWrite(L"IsVirtual", IsVirtual ? 1UL : 0UL);
 
-    ConfigInfo->VirtualDevice               = TRUE;
+    ConfigInfo->VirtualDevice               = IsVirtual;
     ConfigInfo->MaximumTransferLength       = SPRD_BOUNCE_SIZE;
     ConfigInfo->NumberOfPhysicalBreaks      = 64;
     ConfigInfo->NumberOfBuses               = 1;
@@ -834,6 +847,44 @@ static ULONG SprdHwFindAdapter(
     }
 
     return SP_RETURN_FOUND;
+}
+
+static ULONG SprdHwFindAdapterVirt(
+    PVOID                           DeviceExtension,
+    PVOID                           HwContext,
+    PVOID                           BusInformation,
+    PVOID                           LowerDevice,
+    PCHAR                           ArgumentString,
+    PPORT_CONFIGURATION_INFORMATION ConfigInfo,
+    PBOOLEAN                        Again
+    )
+{
+    UNREFERENCED_PARAMETER(HwContext);
+    UNREFERENCED_PARAMETER(BusInformation);
+    UNREFERENCED_PARAMETER(LowerDevice);
+    UNREFERENCED_PARAMETER(ArgumentString);
+    return SprdFindAdapterCommon(DeviceExtension, ConfigInfo, Again, TRUE);
+}
+
+static ULONG SprdHwFindAdapterPhys(
+    PVOID                           DeviceExtension,
+    PVOID                           HwContext,
+    PVOID                           BusInformation,
+    PCHAR                           ArgumentString,
+    PPORT_CONFIGURATION_INFORMATION ConfigInfo,
+    PBOOLEAN                        Again
+    )
+{
+    UNREFERENCED_PARAMETER(HwContext);
+    UNREFERENCED_PARAMETER(BusInformation);
+    UNREFERENCED_PARAMETER(ArgumentString);
+    return SprdFindAdapterCommon(DeviceExtension, ConfigInfo, Again, FALSE);
+}
+
+static BOOLEAN SprdHwInterrupt(PVOID DeviceExtension)
+{
+    UNREFERENCED_PARAMETER(DeviceExtension);
+    return FALSE;
 }
 
 static BOOLEAN SprdHwInitialize(PVOID DeviceExtension)
@@ -947,48 +998,62 @@ static SCSI_ADAPTER_CONTROL_STATUS SprdHwAdapterControl(
 
 ULONG DriverEntry(PVOID DriverObject, PVOID RegistryPath)
 {
-    VIRTUAL_HW_INITIALIZATION_DATA HwInit;
-    ULONG                          TrySizes[3];
+    VIRTUAL_HW_INITIALIZATION_DATA VirtInit;
+    HW_INITIALIZATION_DATA         PhysInit;
     ULONG                          Status = (ULONG)STATUS_UNSUCCESSFUL;
-    ULONG                          i;
+    PDRIVER_OBJECT                 DrvObj = (PDRIVER_OBJECT)DriverObject;
 
     DiagWrite(L"Stage", 1);
 
-    SprdZeroMemory(&HwInit, sizeof(HwInit));
-    HwInit.AdapterInterfaceType     = Internal;
-    HwInit.HwInitialize             = SprdHwInitialize;
-    HwInit.HwStartIo                = SprdHwStartIo;
-    HwInit.HwFindAdapter            = SprdHwFindAdapter;
-    HwInit.HwResetBus               = SprdHwResetBus;
-    HwInit.HwAdapterControl         = SprdHwAdapterControl;
-    HwInit.HwFreeAdapterResources   = SprdHwFreeAdapterResources;
-    HwInit.HwProcessServiceRequest  = SprdHwProcessServiceRequest;
-    HwInit.HwCompleteServiceIrp     = SprdHwCompleteServiceIrp;
-    HwInit.DeviceExtensionSize      = sizeof(SPRD_EMMC_EXT);
-    HwInit.NumberOfAccessRanges     = 0;
-    HwInit.MapBuffers               = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
-    /* Virtual Storport REQUIRES TaggedQueuing, AutoRequestSense, MultipleRequestPerLu = TRUE */
-    HwInit.TaggedQueuing            = TRUE;
-    HwInit.AutoRequestSense         = TRUE;
-    HwInit.MultipleRequestPerLu     = TRUE;
-    HwInit.ReceiveEvent             = FALSE;
+    /* 1. Try Virtual Storport on PNPBus (15) first (matches ACPI\SPRD7140) */
+    SprdZeroMemory(&VirtInit, sizeof(VirtInit));
+    VirtInit.HwInitializationDataSize = (ULONG)sizeof(VIRTUAL_HW_INITIALIZATION_DATA);
+    VirtInit.AdapterInterfaceType     = PNPBus;
+    VirtInit.HwInitialize             = SprdHwInitialize;
+    VirtInit.HwStartIo                = SprdHwStartIo;
+    VirtInit.HwFindAdapter            = SprdHwFindAdapterVirt;
+    VirtInit.HwResetBus               = SprdHwResetBus;
+    VirtInit.HwAdapterControl         = SprdHwAdapterControl;
+    VirtInit.HwFreeAdapterResources   = SprdHwFreeAdapterResources;
+    VirtInit.HwProcessServiceRequest  = SprdHwProcessServiceRequest;
+    VirtInit.HwCompleteServiceIrp     = SprdHwCompleteServiceIrp;
+    VirtInit.DeviceExtensionSize      = sizeof(SPRD_EMMC_EXT);
+    VirtInit.NumberOfAccessRanges     = 0;
+    VirtInit.MapBuffers               = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
+    VirtInit.TaggedQueuing            = TRUE;
+    VirtInit.AutoRequestSense         = TRUE;
+    VirtInit.MultipleRequestPerLu     = TRUE;
+    VirtInit.ReceiveEvent             = FALSE;
 
-    /* Try WDK 26100 full size first, then Win10/11 22H2 compatible sizes on STATUS_REVISION_MISMATCH */
-    TrySizes[0] = (ULONG)sizeof(VIRTUAL_HW_INITIALIZATION_DATA);
-    TrySizes[1] = (ULONG)(FIELD_OFFSET(VIRTUAL_HW_INITIALIZATION_DATA, HwCleanupTracing) + sizeof(PVOID));
-    TrySizes[2] = (ULONG)(FIELD_OFFSET(VIRTUAL_HW_INITIALIZATION_DATA, HwCompleteServiceIrp) + sizeof(PVOID));
+    Status = StorPortInitialize(DriverObject, RegistryPath, (PHW_INITIALIZATION_DATA)&VirtInit, NULL);
+    DiagWrite(L"VirtPnpStatus", Status);
 
-    for (i = 0; i < 3; i++) {
-        HwInit.HwInitializationDataSize = TrySizes[i];
-        Status = StorPortInitialize(DriverObject, RegistryPath, (PHW_INITIALIZATION_DATA)&HwInit, NULL);
-        DiagWrite(L"InitSize", TrySizes[i]);
-        DiagWrite(L"InitStatus", Status);
-        if (Status == 0) {
-            break;
-        }
-        if (Status != (ULONG)STATUS_REVISION_MISMATCH) {
-            break;
-        }
+    /* 2. If Virtual Storport rejects PNPBus, register Physical Storport on PNPBus (15) */
+    if (Status != 0) {
+        SprdZeroMemory(&PhysInit, sizeof(PhysInit));
+        PhysInit.HwInitializationDataSize = (ULONG)sizeof(HW_INITIALIZATION_DATA);
+        PhysInit.AdapterInterfaceType     = PNPBus;
+        PhysInit.HwInitialize             = SprdHwInitialize;
+        PhysInit.HwStartIo                = SprdHwStartIo;
+        PhysInit.HwInterrupt              = SprdHwInterrupt;
+        PhysInit.HwFindAdapter            = SprdHwFindAdapterPhys;
+        PhysInit.HwResetBus               = SprdHwResetBus;
+        PhysInit.HwAdapterControl         = SprdHwAdapterControl;
+        PhysInit.DeviceExtensionSize      = sizeof(SPRD_EMMC_EXT);
+        PhysInit.NumberOfAccessRanges     = 1;
+        PhysInit.MapBuffers               = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
+        PhysInit.TaggedQueuing            = TRUE;
+        PhysInit.AutoRequestSense         = TRUE;
+        PhysInit.MultipleRequestPerLu     = TRUE;
+        PhysInit.NeedPhysicalAddresses    = FALSE;
+
+        Status = StorPortInitialize(DriverObject, RegistryPath, &PhysInit, NULL);
+        DiagWrite(L"PhysPnpStatus", Status);
+    }
+
+    if (Status == 0 && DrvObj->DriverExtension->AddDevice != NULL) {
+        gStorPortAddDevice = DrvObj->DriverExtension->AddDevice;
+        DrvObj->DriverExtension->AddDevice = SprdAddDeviceWrapper;
     }
 
     return Status;
