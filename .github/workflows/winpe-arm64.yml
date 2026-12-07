@@ -194,25 +194,31 @@ jobs:
           dism /Image:"$mnt" /Add-Driver /Driver:"C:\drv_out\td4160hid\td4160hid.inf" /ForceUnsigned
           if ($LASTEXITCODE -ne 0) { throw "Add-Driver td4160hid failed" }
 
-          # CrashControl + test cert trust
+          # Stage driver packages inside WinPE (X:\Drivers) for full Windows 11 deployment
+          New-Item -ItemType Directory -Force -Path "$mnt\Drivers\sprdsdhc", "$mnt\Drivers\td4160hid" | Out-Null
+          Copy-Item "C:\drv_out\sprdsdhc\*" "$mnt\Drivers\sprdsdhc\" -Force
+          Copy-Item "C:\drv_out\td4160hid\*" "$mnt\Drivers\td4160hid\" -Force
+
+          # CrashControl + SanPolicy=1 (OnlineAll so Disk 0 auto-mounts at boot)
           reg load HKLM\WINPE_SYS "$mnt\Windows\System32\config\SYSTEM"
           if ($LASTEXITCODE -ne 0) { throw "reg load SYSTEM failed" }
           reg add "HKLM\WINPE_SYS\ControlSet001\Control\CrashControl" /v AutoReboot /t REG_DWORD /d 0 /f
           reg add "HKLM\WINPE_SYS\ControlSet001\Control\CrashControl" /v DisplayParameters /t REG_DWORD /d 1 /f
+          reg add "HKLM\WINPE_SYS\ControlSet001\Services\partmgr\Parameters" /v SanPolicy /t REG_DWORD /d 1 /f
           reg unload HKLM\WINPE_SYS
           if ($LASTEXITCODE -ne 0) { throw "reg unload SYSTEM failed" }
 
-          # Auto-run diskpart + WinPE-native diagnostics (no findstr in WinPE!)
+          # Auto-run diskpart + volume + R/W check on WINESP
           $startnetLines = @(
             "@echo off",
             "wpeinit",
             "echo === [1] Disks ===",
             "echo list disk | diskpart",
-            "echo === [2] SCSIAdapter ===",
-            "pnputil /enum-devices /class SCSIAdapter",
-            "echo === [3] sprdsdhc Diag ===",
-            "reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdsdhc\Diag",
-            "for %%d in (C D E F) do if exist %%d:\EMMC_OK.TXT echo *** EMMC MOUNTED ON %%d: ***"
+            "echo === [2] Volumes ===",
+            "echo list vol | diskpart",
+            "echo === [3] Disk 0 Detail ===",
+            "(echo select disk 0 & echo detail disk) | diskpart",
+            "for %%d in (C D E F G H) do if exist %%d:\EMMC_OK.TXT (echo *** WINESP MOUNTED ON %%d: *** & echo WIN_RW_OK > %%d:\WIN_RW_OK.TXT & type %%d:\WIN_RW_OK.TXT)"
           )
           Set-Content -Path "$mnt\Windows\System32\startnet.cmd" -Value ($startnetLines -join "`r`n") -Encoding ASCII
 
