@@ -170,26 +170,33 @@ jobs:
             Get-ChildItem $dir
           }
 
-          # --- Create one-click Windows 11 install script ---
-          $installCmd = @(
+          # --- Create separate isolated Windows 11 install scripts ---
+          $battCmd = @(
             "@echo off",
-            "echo === X6525 Windows 11 ARM64 Driver Installer ===",
-            "echo [1/4] Trusting X6525 test-signing certificate...",
+            "echo === [Battery] X6525 SC2730 Battery Driver Installer ===",
             "certutil -addstore -f Root ""%~dp0x6525-test.cer""",
             "certutil -addstore -f TrustedPublisher ""%~dp0x6525-test.cer""",
-            "echo [2/4] Installing SC2730 Battery Driver (sprdbatt.sys)...",
             "pnputil /add-driver ""%~dp0sprdbatt\sprdbatt.inf"" /install",
-            "echo [3/4] Installing USB RNDIS Ethernet Gadget Driver (sprdmusbnet.sys)...",
-            "pnputil /add-driver ""%~dp0sprdmusbnet\sprdmusbnet.inf"" /install",
-            "echo [4/4] Done! Check taskbar battery icon and plug USB-C into a PC/phone for RNDIS network.",
+            "echo Done! Check taskbar battery icon.",
             "pause"
           )
-          Set-Content -Path "C:\drv_out\install_drivers.cmd" -Value ($installCmd -join "`r`n") -Encoding ASCII
+          Set-Content -Path "C:\drv_out\2_install_battery.cmd" -Value ($battCmd -join "`r`n") -Encoding ASCII
+
+          $usbCmd = @(
+            "@echo off",
+            "echo === [USB RNDIS] X6525 MUSB RNDIS Ethernet Driver Installer ===",
+            "certutil -addstore -f Root ""%~dp0x6525-test.cer""",
+            "certutil -addstore -f TrustedPublisher ""%~dp0x6525-test.cer""",
+            "pnputil /add-driver ""%~dp0sprdmusbnet\sprdmusbnet.inf"" /install",
+            "echo Done! Plug USB-C into PC/phone for RNDIS Ethernet.",
+            "pause"
+          )
+          Set-Content -Path "C:\drv_out\3_install_usb_rndis.cmd" -Value ($usbCmd -join "`r`n") -Encoding ASCII
 
           # --- Also create safe multi-entry SMP BCD setup script ---
           $smpCmd = @(
             "@echo off",
-            "echo === X6525 Safe Multi-Entry SMP BCD Setup ===",
+            "echo === [SMP] X6525 Safe Multi-Entry SMP BCD Setup ===",
             "echo Keeping current 1-core entry as safe default and adding 6-core (A55) + 8-core (A55+A75) entries...",
             "bcdedit /set {bootmgr} displaybootmenu yes",
             "bcdedit /set {bootmgr} timeout 5",
@@ -206,10 +213,10 @@ jobs:
             "bcdedit /set %GUID8% nointegritychecks on",
             "bcdedit /enum /v",
             "echo.",
-            "echo Reboot after flashing the updated boot_a UEFI image and pick '8 Cores SMP' (or '6 Cores A55')!",
+            "echo Reboot and pick '8 Cores SMP' (or '6 Cores A55')!",
             "pause"
           )
-          Set-Content -Path "C:\drv_out\setup_smp_bcd.cmd" -Value ($smpCmd -join "`r`n") -Encoding ASCII
+          Set-Content -Path "C:\drv_out\1_setup_smp_bcd.cmd" -Value ($smpCmd -join "`r`n") -Encoding ASCII
 
           Compress-Archive -Path "C:\drv_out\*" -DestinationPath "C:\x6525-drivers-arm64.zip" -Force
           Get-Item "C:\x6525-drivers-arm64.zip" | Format-List Name, Length
@@ -223,5 +230,6 @@ jobs:
             C:\drv_out\sprdbatt\*
             C:\drv_out\sprdmusbnet\*
             C:\drv_out\x6525-test.cer
-            C:\drv_out\install_drivers.cmd
-            C:\drv_out\setup_smp_bcd.cmd
+            C:\drv_out\1_setup_smp_bcd.cmd
+            C:\drv_out\2_install_battery.cmd
+            C:\drv_out\3_install_usb_rndis.cmd

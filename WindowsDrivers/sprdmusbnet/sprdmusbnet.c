@@ -242,9 +242,10 @@ static VOID SprdUsbPhyInitPeripheral(PSPRD_NET_ADAPTER a) {
         AdiWrite16(a, SC2730_LDO_USB33_PD, (USHORT)(v & ~0x0001U));
     }
 
-    /* 2. Enable AON_APB USB clocks & power on ANLG_PHY_G2 */
-    RegUpdate32(a->AonApbBase, AON_APB_EB1, 0, BIT_AON_OTG_UTMI_EB);
-    RegUpdate32(a->AonApbBase, AON_APB_CGM_REG1, 0, BIT_AON_CGM_OTG_REF_EN | BIT_AON_CGM_DPHY_REF_EN);
+    /* 2. Enable AON_APB USB clocks (using atomic SET alias +0x1000) & power on ANLG_PHY_G2 */
+    WRITE_REGISTER_ULONG((PULONG)(a->AonApbBase + 0x1000U + AON_APB_EB1), BIT_AON_OTG_UTMI_EB);
+    WRITE_REGISTER_ULONG((PULONG)(a->AonApbBase + 0x1000U + AON_APB_CGM_REG1), BIT_AON_CGM_OTG_REF_EN | BIT_AON_CGM_DPHY_REF_EN);
+    KeMemoryBarrier();
     RegUpdate32(a->PhyG2Base, PHY_G2_ISO_SW, BIT_PHY_ISO_SW_EN, 0);
     RegUpdate32(a->PhyG2Base, PHY_G2_BATTER_PLL, BIT_PHY_PS_PD_L | BIT_PHY_PS_PD_S, 0);
 
@@ -261,16 +262,18 @@ static VOID SprdUsbPhyInitPeripheral(PSPRD_NET_ADAPTER a) {
     }
 
     /* 4. Configure UTMI 16-bit bus, VBUS valid, IDDIG=1 (peripheral) & eye pattern */
-    RegUpdate32(a->AonApbBase, AON_APB_OTG_PHY_TEST, 0, BIT_AON_OTG_VBUS_VALID_PHYREG);
+    WRITE_REGISTER_ULONG((PULONG)(a->AonApbBase + 0x1000U + AON_APB_OTG_PHY_TEST), BIT_AON_OTG_VBUS_VALID_PHYREG);
     RegUpdate32(a->PhyG2Base, PHY_G2_UTMI_CTL1, 0xFFFFU, BIT_PHY_VBUSVLDEXT | BIT_PHY_DATABUS16_8);
-    RegUpdate32(a->AonApbBase, AON_APB_OTG_PHY_CTRL, 0, BIT_AON_UTMI_WIDTH_SEL | BIT_AON_USB2_PHY_IDDIG);
+    WRITE_REGISTER_ULONG((PULONG)(a->AonApbBase + 0x1000U + AON_APB_OTG_PHY_CTRL), BIT_AON_UTMI_WIDTH_SEL | BIT_AON_USB2_PHY_IDDIG);
     WRITE_REGISTER_ULONG((PULONG)(a->PhyG2Base + PHY_G2_TRIMMING), X6525_HSPHY_DEVICE_EYE_PATTERN);
     KeMemoryBarrier();
 
-    /* 5. Pulse PHY + UTMI soft reset (25 ms) */
-    RegUpdate32(a->AonApbBase, AON_APB_RST1, 0, BIT_AON_OTG_PHY_SOFT_RST | BIT_AON_OTG_UTMI_SOFT_RST);
+    /* 5. Pulse PHY + UTMI soft reset (25 ms) using atomic SET (+0x1000) / CLR (+0x2000) */
+    WRITE_REGISTER_ULONG((PULONG)(a->AonApbBase + 0x1000U + AON_APB_RST1), BIT_AON_OTG_PHY_SOFT_RST | BIT_AON_OTG_UTMI_SOFT_RST);
+    KeMemoryBarrier();
     SleepMs(25);
-    RegUpdate32(a->AonApbBase, AON_APB_RST1, BIT_AON_OTG_PHY_SOFT_RST | BIT_AON_OTG_UTMI_SOFT_RST, 0);
+    WRITE_REGISTER_ULONG((PULONG)(a->AonApbBase + 0x2000U + AON_APB_RST1), BIT_AON_OTG_PHY_SOFT_RST | BIT_AON_OTG_UTMI_SOFT_RST);
+    KeMemoryBarrier();
     SleepMs(2);
 
     /* 6. Disable host D+/D- pulldowns for peripheral mode */
@@ -1174,7 +1177,7 @@ SprdNetInitializeEx(
     regAttr.Header.Revision = NDIS_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES_REVISION_1;
     regAttr.Header.Size     = NDIS_SIZEOF_MINIPORT_ADAPTER_REGISTRATION_ATTRIBUTES_REVISION_1;
     regAttr.MiniportAdapterContext = a;
-    regAttr.AttributeFlags  = NDIS_MINIPORT_ATTRIBUTES_NDIS_WDM;
+    regAttr.AttributeFlags  = NDIS_MINIPORT_ATTRIBUTES_NDIS_WDM | NDIS_MINIPORT_ATTRIBUTES_SURPRISE_REMOVE_OK;
     regAttr.CheckForHangTimeInSeconds = 0;
     regAttr.InterfaceType   = NdisInterfaceInternal;
 

@@ -80,25 +80,6 @@ SprdAdiRead16Locked(
     return FALSE;
 }
 
-static VOID
-SprdAdiWrite16Locked(
-    _In_ PSPRD_BATT_EXT DevExt,
-    _In_ USHORT Reg,
-    _In_ USHORT Value
-    )
-{
-    volatile ULONG *slaveReg;
-
-    if (DevExt->AdiBase == NULL) {
-        return;
-    }
-
-    slaveReg = (volatile ULONG *)(DevExt->AdiBase + SPRD_ADI_SLAVE_OFFSET + (ULONG)Reg);
-    WRITE_REGISTER_ULONG((PULONG)slaveReg, (ULONG)Value);
-    KeMemoryBarrier();
-    KeStallExecutionProcessor(1);
-}
-
 static BOOLEAN
 SprdAdiRead16(
     _In_  PSPRD_BATT_EXT DevExt,
@@ -111,23 +92,6 @@ SprdAdiRead16(
     ok = SprdAdiRead16Locked(DevExt, Reg, Value);
     ExReleaseFastMutex(&DevExt->AdiLock);
     return ok;
-}
-
-static VOID
-SprdAdiSetBits(
-    _In_ PSPRD_BATT_EXT DevExt,
-    _In_ USHORT Reg,
-    _In_ USHORT Bits
-    )
-{
-    USHORT val = 0;
-    ExAcquireFastMutex(&DevExt->AdiLock);
-    if (SprdAdiRead16Locked(DevExt, Reg, &val)) {
-        if ((val & Bits) != Bits) {
-            SprdAdiWrite16Locked(DevExt, Reg, (USHORT)(val | Bits));
-        }
-    }
-    ExReleaseFastMutex(&DevExt->AdiLock);
 }
 
 /* --------------------------------------------------------------------------
@@ -604,7 +568,7 @@ SprdBattStartDevice(
     )
 {
     PHYSICAL_ADDRESS pa;
-    BATTERY_MINIPORT_INFO miniInfo;
+    BATTERY_MINIPORT_INFO_V1_1 miniInfo;
     LARGE_INTEGER dueTime;
     SPRD_BATT_SAMPLE initSample;
     NTSTATUS status;
@@ -619,16 +583,12 @@ SprdBattStartDevice(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    /* Ensure SC2730 FGU module and RTC clock are enabled (non-destructive) */
-    SprdAdiSetBits(DevExt, SC2730_MODULE_EN0, SC27XX_FGU_EN);
-    SprdAdiSetBits(DevExt, SC2730_RTC_CLK_EN0, SC27XX_FGU_RTC_EN);
-
-    /* Prime initial battery sample */
+    /* Prime initial read-only battery sample (U-Boot/PMIC leaves FGU active) */
     (VOID)SprdBattSampleHardware(DevExt, &initSample);
 
     RtlZeroMemory(&miniInfo, sizeof(miniInfo));
     miniInfo.MajorVersion        = BATTERY_CLASS_MAJOR_VERSION;
-    miniInfo.MinorVersion        = BATTERY_CLASS_MINOR_VERSION;
+    miniInfo.MinorVersion        = BATTERY_CLASS_MINOR_VERSION_1;
     miniInfo.Context             = DevExt;
     miniInfo.QueryTag            = SprdBattQueryTag;
     miniInfo.QueryInformation    = SprdBattQueryInformation;
@@ -638,8 +598,9 @@ SprdBattStartDevice(
     miniInfo.DisableStatusNotify = SprdBattDisableStatusNotify;
     miniInfo.Pdo                 = DevExt->Pdo;
     miniInfo.DeviceName          = NULL;
+    miniInfo.Fdo                 = DevExt->Fdo;
 
-    status = BatteryClassInitializeDevice(&miniInfo, &DevExt->ClassHandle);
+    status = BatteryClassInitializeDevice((PBATTERY_MINIPORT_INFO)&miniInfo, &DevExt->ClassHandle);
     if (!NT_SUCCESS(status)) {
         MmUnmapIoSpace(DevExt->AdiBase, SPRD_ADI_MMIO_SIZE);
         DevExt->AdiBase = NULL;
