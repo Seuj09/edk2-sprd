@@ -7,6 +7,7 @@
 #pragma once
 
 #include <ntddk.h>
+#include <wmistr.h>
 #include <wmilib.h>
 #include <batclass.h>
 
