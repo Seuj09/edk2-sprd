@@ -21,7 +21,7 @@ static const UCHAR gDeviceDesc[18] = {
     0xA2, 0xA4,             /* idProduct 0xA4A2 (RNDIS Ethernet Gadget) */
     0x00, 0x01,             /* bcdDevice 1.00 */
     1, 2, 3,                /* iManufacturer, iProduct, iSerialNumber */
-    1                       /* bNumConfigurations */
+    2                       /* bNumConfigurations (1=RNDIS, 2=CDC-ECM) */
 };
 
 static const UCHAR gDevQualifierDesc[10] = {
@@ -29,7 +29,7 @@ static const UCHAR gDevQualifierDesc[10] = {
     0x00, 0x02,             /* bcdUSB 2.00 */
     0xEF, 0x02, 0x01,       /* Misc / Common / IAD */
     64,                     /* bMaxPacketSize0 */
-    1,                      /* bNumConfigurations */
+    2,                      /* bNumConfigurations */
     0
 };
 
@@ -70,6 +70,47 @@ static const UCHAR gConfigDescFs[75] = {
     5, 0x24, 0x06, 0x00, 0x01,
     7, 0x05, 0x83, 0x03, 16, 0, 8,
     9, 0x04, 1, 0, 2, 0x0A, 0x00, 0x00, 0,
+    7, 0x05, 0x81, 0x02, 64, 0, 0,
+    7, 0x05, 0x02, 0x02, 64, 0, 0
+};
+
+/* Config 2: CDC-ECM High-Speed (88 bytes) -> Android/Linux bind cdc_ether (eth0!) */
+static const UCHAR gEcmConfigDescHs[88] = {
+    /* Configuration Descriptor (9): bConfigurationValue = 2 */
+    9, 0x02, 88, 0, 2, 2, 0, 0xC0, 250,
+    /* IAD (8): CDC Ethernet Control Model (0x02 / 0x06 / 0x00) */
+    8, 0x0B, 0, 2, 0x02, 0x06, 0x00, 0,
+    /* Interface 0 Alt 0: CDC-ECM Control (9) */
+    9, 0x04, 0, 0, 1, 0x02, 0x06, 0x00, 0,
+    /* CDC Header Functional (5) */
+    5, 0x24, 0x00, 0x10, 0x01,
+    /* CDC Union Functional (5): Control=0, Data=1 */
+    5, 0x24, 0x06, 0x00, 0x01,
+    /* CDC Ethernet Networking Functional (13): iMAC=4, MTU+hdr=1514 (0x05EA) */
+    13, 0x24, 0x0F, 4, 0, 0, 0, 0, 0xEA, 0x05, 0, 0, 0,
+    /* EP3 IN Interrupt (7): MPS=16, bInterval=9 */
+    7, 0x05, 0x83, 0x03, 16, 0, 9,
+    /* Interface 1 Alt 0: CDC Data inactive, 0 endpoints (9) */
+    9, 0x04, 1, 0, 0, 0x0A, 0x00, 0x00, 0,
+    /* Interface 1 Alt 1: CDC Data active, 2 bulk endpoints (9) */
+    9, 0x04, 1, 1, 2, 0x0A, 0x00, 0x00, 0,
+    /* EP1 IN Bulk (7): MPS=512 */
+    7, 0x05, 0x81, 0x02, 0x00, 0x02, 0,
+    /* EP2 OUT Bulk (7): MPS=512 */
+    7, 0x05, 0x02, 0x02, 0x00, 0x02, 0
+};
+
+/* Config 2: CDC-ECM Full-Speed (88 bytes) */
+static const UCHAR gEcmConfigDescFs[88] = {
+    9, 0x02, 88, 0, 2, 2, 0, 0xC0, 250,
+    8, 0x0B, 0, 2, 0x02, 0x06, 0x00, 0,
+    9, 0x04, 0, 0, 1, 0x02, 0x06, 0x00, 0,
+    5, 0x24, 0x00, 0x10, 0x01,
+    5, 0x24, 0x06, 0x00, 0x01,
+    13, 0x24, 0x0F, 4, 0, 0, 0, 0, 0xEA, 0x05, 0, 0, 0,
+    7, 0x05, 0x83, 0x03, 16, 0, 8,
+    9, 0x04, 1, 0, 0, 0x0A, 0x00, 0x00, 0,
+    9, 0x04, 1, 1, 2, 0x0A, 0x00, 0x00, 0,
     7, 0x05, 0x81, 0x02, 64, 0, 0,
     7, 0x05, 0x02, 0x02, 64, 0, 0
 };
@@ -709,8 +750,19 @@ static VOID Ep0HandleSetup(PSPRD_NET_ADAPTER a, const USB_SETUP_PACKET *s) {
         return;
     }
 
-    /* 2. RNDIS Class-Specific Requests (Interface 0) */
+    /* 2. Class-Specific Requests (RNDIS + CDC-ECM on Interface 0) */
     if (reqType == 0x20U) {
+        /* CDC-ECM SET_ETHERNET_PACKET_FILTER (0x43) / MULTICAST / PM */
+        if (s->bRequest == 0x43U || s->bRequest == 0x40U || s->bRequest == 0x41U || s->bRequest == 0x42U) {
+            if (a->EcmMode && s->bRequest == 0x43U) {
+                a->HostPacketFilter = s->wValue;
+                if (a->DataAltSetting == 1) {
+                    SprdNetIndicateLink(a, TRUE);
+                }
+            }
+            Ep0StatusOk(a);
+            return;
+        }
         if (s->bRequest == USB_CDC_SEND_ENCAPSULATED_CMD) {
             if (s->wLength == 0 || s->wLength > sizeof(a->Ep0RxBuf)) {
                 Ep0Stall(a);
@@ -771,13 +823,27 @@ static VOID Ep0HandleSetup(PSPRD_NET_ADAPTER a, const USB_SETUP_PACKET *s) {
         if (descType == USB_DT_DEVICE) {
             Ep0StartInTransfer(a, gDeviceDesc, sizeof(gDeviceDesc));
         } else if (descType == USB_DT_CONFIG) {
-            const UCHAR *cfg = a->HighSpeed ? gConfigDescHs : gConfigDescFs;
-            Ep0StartInTransfer(a, cfg, 75);
+            if (descIdx == 0) {
+                Ep0StartInTransfer(a, a->HighSpeed ? gConfigDescHs : gConfigDescFs, 75);
+            } else if (descIdx == 1) {
+                Ep0StartInTransfer(a, a->HighSpeed ? gEcmConfigDescHs : gEcmConfigDescFs, 88);
+            } else {
+                Ep0Stall(a);
+            }
         } else if (descType == USB_DT_OTHER_SPEED_CONFIG) {
-            UCHAR tmp[75];
-            NdisMoveMemory(tmp, a->HighSpeed ? gConfigDescFs : gConfigDescHs, 75);
-            tmp[1] = USB_DT_OTHER_SPEED_CONFIG;
-            Ep0StartInTransfer(a, tmp, 75);
+            if (descIdx == 0) {
+                UCHAR tmp[75];
+                NdisMoveMemory(tmp, a->HighSpeed ? gConfigDescFs : gConfigDescHs, 75);
+                tmp[1] = USB_DT_OTHER_SPEED_CONFIG;
+                Ep0StartInTransfer(a, tmp, 75);
+            } else if (descIdx == 1) {
+                UCHAR tmp[88];
+                NdisMoveMemory(tmp, a->HighSpeed ? gEcmConfigDescFs : gEcmConfigDescHs, 88);
+                tmp[1] = USB_DT_OTHER_SPEED_CONFIG;
+                Ep0StartInTransfer(a, tmp, 88);
+            } else {
+                Ep0Stall(a);
+            }
         } else if (descType == USB_DT_DEVICE_QUALIFIER) {
             Ep0StartInTransfer(a, gDevQualifierDesc, sizeof(gDevQualifierDesc));
         } else if (descType == USB_DT_STRING) {
@@ -789,10 +855,14 @@ static VOID Ep0HandleSetup(PSPRD_NET_ADAPTER a, const USB_SETUP_PACKET *s) {
                 slen = BuildUtf16StringDesc(sbuf, "Infinix X6525 WoA");
                 Ep0StartInTransfer(a, sbuf, slen);
             } else if (descIdx == 2) {
-                slen = BuildUtf16StringDesc(sbuf, "X6525 USB RNDIS Ethernet");
+                slen = BuildUtf16StringDesc(sbuf, "X6525 USB Ethernet");
                 Ep0StartInTransfer(a, sbuf, slen);
             } else if (descIdx == 3) {
                 slen = BuildUtf16StringDesc(sbuf, "X6525-UMS9230-0001");
+                Ep0StartInTransfer(a, sbuf, slen);
+            } else if (descIdx == 4) {
+                /* CDC-ECM iMACAddress: 12 uppercase hex chars matching HostMac */
+                slen = BuildUtf16StringDesc(sbuf, "025865250002");
                 Ep0StartInTransfer(a, sbuf, slen);
             } else if (descIdx == 0xEEU) {
                 Ep0StartInTransfer(a, gStrMsOs, sizeof(gStrMsOs));
@@ -812,10 +882,17 @@ static VOID Ep0HandleSetup(PSPRD_NET_ADAPTER a, const USB_SETUP_PACKET *s) {
     }
 
     case USB_REQ_SET_CONFIGURATION:
-        a->Configured = (UCHAR)(s->wValue & 0xFFU);
+        a->Configured     = (UCHAR)(s->wValue & 0xFFU);
+        a->EcmMode        = (a->Configured == 2);
+        a->DataAltSetting = 0;
+        a->RxAccumLen     = 0;
         MusbDiagWrite(L"Configured", (ULONG)a->Configured);
         if (a->Configured != 0) {
             MusbConfigureEndpoints(a);
+            if (a->EcmMode) {
+                /* Send CDC NETWORK_CONNECTION=1 notification on EP3-IN */
+                a->RndisNotifyPending = TRUE;
+            }
         } else {
             SprdNetIndicateLink(a, FALSE);
         }
@@ -823,12 +900,25 @@ static VOID Ep0HandleSetup(PSPRD_NET_ADAPTER a, const USB_SETUP_PACKET *s) {
         break;
 
     case USB_REQ_GET_INTERFACE: {
-        UCHAR alt = 0;
+        UCHAR alt = (s->wIndex == 1) ? a->DataAltSetting : 0;
         Ep0StartInTransfer(a, &alt, 1);
         break;
     }
 
     case USB_REQ_SET_INTERFACE:
+        if (s->wIndex == 1) {
+            a->DataAltSetting = (UCHAR)(s->wValue & 0xFFU);
+            if (a->EcmMode) {
+                if (a->DataAltSetting == 1) {
+                    a->RxAccumLen = 0;
+                    MusbConfigureEndpoints(a);
+                    a->RndisNotifyPending = TRUE;
+                    SprdNetIndicateLink(a, TRUE);
+                } else {
+                    SprdNetIndicateLink(a, FALSE);
+                }
+            }
+        }
         Ep0StatusOk(a);
         break;
 
@@ -915,7 +1005,8 @@ static BOOLEAN MusbServiceEp0(PSPRD_NET_ADAPTER a) {
 
 static BOOLEAN MusbServiceIntIn(PSPRD_NET_ADAPTER a) {
     USHORT txcsr;
-    static const UCHAR kNotifyAvail[8] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    static const UCHAR kRndisNotify[8] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+    static const UCHAR kEcmConnUp[8]   = { 0xA1, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 };
 
     if (!a->RndisNotifyPending || a->Configured == 0) {
         return FALSE;
@@ -926,7 +1017,11 @@ static BOOLEAN MusbServiceIntIn(PSPRD_NET_ADAPTER a) {
         return FALSE;
     }
 
-    MusbFifoWrite(a, EP_INT_IN, kNotifyAvail, sizeof(kNotifyAvail));
+    if (a->EcmMode) {
+        MusbFifoWrite(a, EP_INT_IN, kEcmConnUp, sizeof(kEcmConnUp));
+    } else {
+        MusbFifoWrite(a, EP_INT_IN, kRndisNotify, sizeof(kRndisNotify));
+    }
     MusbW16(a, MUSB_EP_TXCSR(EP_INT_IN), MUSB_TXCSR_MODE | MUSB_TXCSR_TXPKTRDY);
     a->RndisNotifyPending = FALSE;
     return TRUE;
@@ -975,7 +1070,9 @@ static BOOLEAN MusbServiceBulkTx(PSPRD_NET_ADAPTER a) {
             a->TxActiveOffset = 0;
             a->TxHead = (a->TxHead + 1) % TX_RING_COUNT;
             a->TxPackets++;
-            if (slot->Length > RNDIS_PACKET_HDR_LEN) {
+            if (a->EcmMode) {
+                a->TxBytes += slot->Length;
+            } else if (slot->Length > RNDIS_PACKET_HDR_LEN) {
                 a->TxBytes += (slot->Length - RNDIS_PACKET_HDR_LEN);
             }
         }
@@ -1059,7 +1156,18 @@ static BOOLEAN MusbServiceBulkRx(PSPRD_NET_ADAPTER a) {
     /* Clear RXPKTRDY so host can send next packet */
     MusbW16(a, MUSB_EP_RXCSR(EP_BULK_OUT), (USHORT)(rxcsr & ~MUSB_RXCSR_RXPKTRDY));
 
-    /* Check if one or more complete RNDIS packets have arrived */
+    /* CDC-ECM mode (Config 2): raw Ethernet frame terminated by short packet or ZLP */
+    if (a->EcmMode) {
+        if (cnt < a->BulkMaxPkt || a->RxAccumLen >= ETH_MAX_FRAME_SIZE) {
+            if (a->RxAccumLen >= ETH_HEADER_SIZE) {
+                SprdNetDeliverEthFrame(a, a->RxAccum, a->RxAccumLen);
+            }
+            a->RxAccumLen = 0;
+        }
+        return TRUE;
+    }
+
+    /* RNDIS mode (Config 1): parse 44-byte RNDIS_PACKET_MSG header */
     while (a->RxAccumLen >= RNDIS_PACKET_HDR_LEN) {
         ULONG msgType = RndisGetU32(a->RxAccum, 0);
         ULONG msgLen  = RndisGetU32(a->RxAccum, 4);
@@ -1125,6 +1233,8 @@ static VOID SprdUsbWorkerThread(PVOID Context) {
                 MusbDiagWrite(L"DevCtlReg", (ULONG)MusbR8(a, MUSB_DEVCTL));
                 a->HighSpeed         = ((pwr & MUSB_POWER_HSMODE) != 0);
                 a->Configured        = 0;
+                a->EcmMode           = FALSE;
+                a->DataAltSetting    = 0;
                 a->SetAddressPending = FALSE;
                 a->Ep0State          = Ep0Idle;
                 a->RndisRespReady    = FALSE;
@@ -1431,18 +1541,21 @@ SprdNetSendNetBufferLists(
                     ULONG nextTail = (a->TxTail + 1) % TX_RING_COUNT;
                     if (nextTail != a->TxHead) {
                         TX_SLOT *slot = &a->TxRing[a->TxTail];
-                        RNDIS_PACKET_MSG_HDR *hdr = (RNDIS_PACKET_MSG_HDR *)slot->Data;
-                        UCHAR *dst = slot->Data + RNDIS_PACKET_HDR_LEN;
+                        ULONG hdrLen = a->EcmMode ? 0U : RNDIS_PACKET_HDR_LEN;
+                        UCHAR *dst = slot->Data + hdrLen;
                         PMDL mdl = NET_BUFFER_CURRENT_MDL(nb);
                         ULONG mdlOff = NET_BUFFER_CURRENT_MDL_OFFSET(nb);
                         ULONG rem = dataLen;
                         ULONG copied = 0;
 
-                        NdisZeroMemory(hdr, sizeof(*hdr));
-                        hdr->MessageType   = RNDIS_MSG_PACKET;
-                        hdr->MessageLength = RNDIS_PACKET_HDR_LEN + dataLen;
-                        hdr->DataOffset    = RNDIS_PACKET_HDR_LEN - 8;
-                        hdr->DataLength    = dataLen;
+                        if (!a->EcmMode) {
+                            RNDIS_PACKET_MSG_HDR *hdr = (RNDIS_PACKET_MSG_HDR *)slot->Data;
+                            NdisZeroMemory(hdr, sizeof(*hdr));
+                            hdr->MessageType   = RNDIS_MSG_PACKET;
+                            hdr->MessageLength = RNDIS_PACKET_HDR_LEN + dataLen;
+                            hdr->DataOffset    = RNDIS_PACKET_HDR_LEN - 8;
+                            hdr->DataLength    = dataLen;
+                        }
 
                         while (mdl != NULL && rem > 0) {
                             PUCHAR va = (PUCHAR)MmGetSystemAddressForMdlSafe(mdl, NormalPagePriority);
@@ -1464,7 +1577,7 @@ SprdNetSendNetBufferLists(
                         }
 
                         if (copied == dataLen) {
-                            slot->Length = RNDIS_PACKET_HDR_LEN + dataLen;
+                            slot->Length = hdrLen + dataLen;
                             a->TxTail = nextTail;
                             woke = TRUE;
                         } else {

@@ -268,7 +268,9 @@ typedef struct _SPRD_NET_ADAPTER {
     ULONG           PacketFilter;
     BOOLEAN         LinkUp;
     BOOLEAN         HighSpeed;
+    BOOLEAN         EcmMode;
     UCHAR           Configured;
+    UCHAR           DataAltSetting;
     UCHAR           PendingAddress;
     BOOLEAN         SetAddressPending;
     USHORT          BulkMaxPkt;
