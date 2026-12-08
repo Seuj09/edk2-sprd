@@ -184,11 +184,12 @@ jobs:
 
           $usbCmd = @(
             "@echo off",
-            "echo === [USB RNDIS] X6525 MUSB RNDIS Ethernet Driver Installer ===",
+            "net session >nul 2>&1 || (powershell -NoProfile -Command ""Start-Process '%~f0' -Verb RunAs"" & exit /b)",
+            "echo === [USB Ethernet] Installing Dual-Config RNDIS + CDC-ECM eth0 v2.0.0.1 ===",
             "certutil -addstore -f Root ""%~dp0x6525-test.cer""",
             "certutil -addstore -f TrustedPublisher ""%~dp0x6525-test.cer""",
             "pnputil /add-driver ""%~dp0sprdmusbnet\sprdmusbnet.inf"" /install",
-            "echo Done! Plug USB-C into PC/phone for RNDIS Ethernet.",
+            "echo Done! Reboot once, then plug into your other phone OTG for Ethernet tethering.",
             "pause"
           )
           Set-Content -Path "C:\drv_out\3_install_usb_rndis.cmd" -Value ($usbCmd -join "`r`n") -Encoding ASCII

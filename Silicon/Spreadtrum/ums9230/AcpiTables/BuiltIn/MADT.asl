@@ -230,7 +230,7 @@
 [0004]              Virtual GIC Interrupt : 00000019
 [0008]         Redistributor Base Address : 0000000010100000
 [0008]                          ARM MPIDR : 0000000000000600
-[0001]                   Efficiency Class : 01
+[0001]                   Efficiency Class : 00
 [0001]                           Reserved : 00
 [0002]             SPE Overflow Interrupt : 0000
 [0002]                     TRBE Interrupt : 0000
@@ -259,7 +259,7 @@
 [0004]              Virtual GIC Interrupt : 00000019
 [0008]         Redistributor Base Address : 0000000010120000
 [0008]                          ARM MPIDR : 0000000000000700
-[0001]                   Efficiency Class : 01
+[0001]                   Efficiency Class : 00
 [0001]                           Reserved : 00
 [0002]             SPE Overflow Interrupt : 0000
 [0002]                     TRBE Interrupt : 0000
