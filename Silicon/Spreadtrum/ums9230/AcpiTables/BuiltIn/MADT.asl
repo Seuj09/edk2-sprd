@@ -34,7 +34,7 @@
 
 /* CPU0: Cortex-A55, Cluster0/Core0, MPIDR=0x0000, PMU GSIV=144(0x90) */
 [0001]                      Subtable Type : 0B
-[0001]                             Length : 50
+[0001]                             Length : 52
 [0002]                           Reserved : 0000
 [0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000000
@@ -54,10 +54,11 @@
 [0001]                   Efficiency Class : 00
 [0001]                           Reserved : 00
 [0002]             SPE Overflow Interrupt : 0000
+[0002]                     TRBE Interrupt : 0000
 
 /* CPU1: Cortex-A55, Cluster0/Core1, MPIDR=0x0100, PMU GSIV=145(0x91) */
 [0001]                      Subtable Type : 0B
-[0001]                             Length : 50
+[0001]                             Length : 52
 [0002]                           Reserved : 0000
 [0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000001
@@ -77,10 +78,11 @@
 [0001]                   Efficiency Class : 00
 [0001]                           Reserved : 00
 [0002]             SPE Overflow Interrupt : 0000
+[0002]                     TRBE Interrupt : 0000
 
 /* CPU2: Cortex-A55, Cluster0/Core2, MPIDR=0x0200, PMU GSIV=146(0x92) */
 [0001]                      Subtable Type : 0B
-[0001]                             Length : 50
+[0001]                             Length : 52
 [0002]                           Reserved : 0000
 [0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000002
@@ -100,10 +102,11 @@
 [0001]                   Efficiency Class : 00
 [0001]                           Reserved : 00
 [0002]             SPE Overflow Interrupt : 0000
+[0002]                     TRBE Interrupt : 0000
 
 /* CPU3: Cortex-A55, Cluster0/Core3, MPIDR=0x0300, PMU GSIV=147(0x93) */
 [0001]                      Subtable Type : 0B
-[0001]                             Length : 50
+[0001]                             Length : 52
 [0002]                           Reserved : 0000
 [0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000003
@@ -123,10 +126,11 @@
 [0001]                   Efficiency Class : 00
 [0001]                           Reserved : 00
 [0002]             SPE Overflow Interrupt : 0000
+[0002]                     TRBE Interrupt : 0000
 
 /* CPU4: Cortex-A55, Cluster0/Core4, MPIDR=0x0400, PMU GSIV=148(0x94) */
 [0001]                      Subtable Type : 0B
-[0001]                             Length : 50
+[0001]                             Length : 52
 [0002]                           Reserved : 0000
 [0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000004
@@ -146,10 +150,11 @@
 [0001]                   Efficiency Class : 00
 [0001]                           Reserved : 00
 [0002]             SPE Overflow Interrupt : 0000
+[0002]                     TRBE Interrupt : 0000
 
 /* CPU5: Cortex-A55, Cluster0/Core5, MPIDR=0x0500, PMU GSIV=149(0x95) */
 [0001]                      Subtable Type : 0B
-[0001]                             Length : 50
+[0001]                             Length : 52
 [0002]                           Reserved : 0000
 [0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000005
@@ -169,10 +174,11 @@
 [0001]                   Efficiency Class : 00
 [0001]                           Reserved : 00
 [0002]             SPE Overflow Interrupt : 0000
+[0002]                     TRBE Interrupt : 0000
 
 /* CPU6: Cortex-A75, Cluster1/Core0, MPIDR=0x0600, PMU GSIV=150(0x96), EfficiencyClass=1 */
 [0001]                      Subtable Type : 0B
-[0001]                             Length : 50
+[0001]                             Length : 52
 [0002]                           Reserved : 0000
 [0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000006
@@ -192,10 +198,11 @@
 [0001]                   Efficiency Class : 01
 [0001]                           Reserved : 00
 [0002]             SPE Overflow Interrupt : 0000
+[0002]                     TRBE Interrupt : 0000
 
 /* CPU7: Cortex-A75, Cluster1/Core1, MPIDR=0x0700, PMU GSIV=151(0x97), EfficiencyClass=1 */
 [0001]                      Subtable Type : 0B
-[0001]                             Length : 50
+[0001]                             Length : 52
 [0002]                           Reserved : 0000
 [0004]               CPU Interface Number : 00000000
 [0004]                      Processor UID : 00000007
@@ -215,6 +222,7 @@
 [0001]                   Efficiency Class : 01
 [0001]                           Reserved : 00
 [0002]             SPE Overflow Interrupt : 0000
+[0002]                     TRBE Interrupt : 0000
 
 /* GICD: GIC Distributor @ 0x10000000, GICv3 */
 [0001]                      Subtable Type : 0C
