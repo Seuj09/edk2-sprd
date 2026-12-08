@@ -68,12 +68,12 @@
 [0001]                           Reserved : 00
 
 
-[0004]              Flags (decoded below) : 00100030
+[0004]              Flags (decoded below) : 00100020
    WBINVD instruction is operational (V1) : 0
            WBINVD flushes all caches (V1) : 0
                  All CPUs support C1 (V1) : 0
                C2 works on MP system (V1) : 0
-         Control Method Power Button (V1) : 1
+         Control Method Power Button (V1) : 0
          Control Method Sleep Button (V1) : 1
      RTC wake not in fixed reg space (V1) : 0
          RTC can wake system from S4 (V1) : 0

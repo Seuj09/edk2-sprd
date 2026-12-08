@@ -16,5 +16,6 @@ FILE FREEFORM = 7E374E25-8E01-4FEE-87F2-390C23C606CD {
   SECTION RAW = Silicon/Spreadtrum/ums9230/AcpiTables/BuiltIn/FADT.aml
   SECTION RAW = Silicon/Spreadtrum/ums9230/AcpiTables/BuiltIn/GTDT.aml
   SECTION RAW = Silicon/Spreadtrum/ums9230/AcpiTables/BuiltIn/MADT.aml
+  SECTION RAW = Silicon/Spreadtrum/ums9230/AcpiTables/BuiltIn/PPTT.aml
   SECTION UI = "AcpiTables"
 }

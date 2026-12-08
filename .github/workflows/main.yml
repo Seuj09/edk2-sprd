@@ -36,7 +36,7 @@ jobs:
         run: |
           set -e
           pushd Silicon/Spreadtrum/ums9230/AcpiTables/BuiltIn
-          for tbl in CSRT DBG2 FACS FADT GTDT MADT; do
+          for tbl in CSRT DBG2 FACS FADT GTDT MADT PPTT; do
             echo "Compiling ${tbl}.asl ..."
             iasl -p "${tbl}" "${tbl}.asl"
             ls -lh "${tbl}.aml"
