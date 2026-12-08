@@ -19,6 +19,198 @@
 STATIC BL_ARCH_SWITCH_CONTEXT BlpArchSwitchContext = NULL;
 STATIC EFI_EXIT_BOOT_SERVICES EfiExitBootServices  = NULL;
 
+// Low-RAM (< 0xFEFFFFFF) PSCI CPU_ON/CPU_SUSPEND trampoline for Unisoc EL3 (SML),
+// whose plat_validate_ns_entrypoint() rejects physical entrypoints in
+// 0xFF000000..0x87FFFFFFF (including RAM >= 4 GiB) with PSCI_E_INVALID_ADDRESS (-9).
+STATIC EFI_PHYSICAL_ADDRESS gPsciTrampolinePa      = 0;
+STATIC EFI_PHYSICAL_ADDRESS gPsciSlotPa            = 0;
+STATIC VOID                *gPsciSlotVa            = NULL;
+STATIC EFI_PHYSICAL_ADDRESS gPsciSlotVaLiteralPa   = 0;
+STATIC EFI_EVENT            gVirtualAddrChangeEvt  = NULL;
+
+STATIC VOID
+PsciPatchFlushCache (
+    EFI_PHYSICAL_ADDRESS Address,
+    UINTN                Length)
+{
+  EFI_PHYSICAL_ADDRESS Line = Address & ~63ULL;
+  EFI_PHYSICAL_ADDRESS End  = Address + Length;
+
+  while (Line < End) {
+    __asm__ volatile ("dc cvau, %0" :: "r"(Line) : "memory");
+    Line += 64;
+  }
+  __asm__ volatile ("dsb ish" ::: "memory");
+
+  Line = Address & ~63ULL;
+  while (Line < End) {
+    __asm__ volatile ("ic ivau, %0" :: "r"(Line) : "memory");
+    Line += 64;
+  }
+  __asm__ volatile ("dsb ish\n\tisb" ::: "memory");
+}
+
+STATIC EFI_PHYSICAL_ADDRESS
+PsciPatchVaToPa (
+    EFI_PHYSICAL_ADDRESS Va)
+{
+  UINT64 Par = 0;
+
+  __asm__ volatile (
+    "at s1e1r, %1\n\t"
+    "isb\n\t"
+    "mrs %0, par_el1\n\t"
+    : "=r"(Par)
+    : "r"(Va)
+    : "memory"
+  );
+
+  if ((Par & 1ULL) != 0) {
+    return 0;
+  }
+
+  return (Par & 0x0000FFFFFFFFF000ULL) | (Va & 0xFFFULL);
+}
+
+STATIC EFI_PHYSICAL_ADDRESS
+KernelErrataPatcherApplyPsciLowRamTrampolinePatches (
+    EFI_PHYSICAL_ADDRESS Base,
+    UINTN                Size,
+    EFI_PHYSICAL_ADDRESS TrampolinePa)
+{
+  if (TrampolinePa == 0 || Base == 0 || Size < 0x1000) {
+    return 0;
+  }
+
+  // Locate HalpPsciInvokeSmc ("HVC #0; RET; [RET;] SMC #0; RET")
+  EFI_PHYSICAL_ADDRESS SmcSite = 0;
+  EFI_PHYSICAL_ADDRESS Match   = FindPattern(
+      Base, Size,
+      "02 00 00 D4 C0 03 5F D6 C0 03 5F D6 03 00 00 D4 C0 03 5F D6");
+  if (Match != 0) {
+    SmcSite = Match + 12;
+  }
+  else {
+    Match = FindPattern(
+        Base, Size,
+        "02 00 00 D4 C0 03 5F D6 03 00 00 D4 C0 03 5F D6");
+    if (Match != 0) {
+      SmcSite = Match + 8;
+    }
+  }
+
+  if (SmcSite == 0 || *(volatile UINT32 *)(UINTN)SmcSite != 0xD4000003U) {
+    return 0;
+  }
+
+  // Parse PE headers to find zero-padding slack at the end of the executable
+  // section containing SmcSite (within +/-128 MiB for an ARM64 B instruction).
+  if (*(volatile UINT16 *)(UINTN)Base != 0x5A4DU) {
+    return 0;
+  }
+
+  UINT32 PeOff = *(volatile UINT32 *)(UINTN)(Base + 0x3C);
+  if (PeOff + 0x18 >= Size ||
+      *(volatile UINT32 *)(UINTN)(Base + PeOff) != 0x00004550U) {
+    return 0;
+  }
+
+  UINT16 NumSections = *(volatile UINT16 *)(UINTN)(Base + PeOff + 6);
+  UINT16 OptHdrSize  = *(volatile UINT16 *)(UINTN)(Base + PeOff + 20);
+  UINT64 SmcRva      = (UINT64)(SmcSite - Base);
+
+  EFI_PHYSICAL_ADDRESS CodeCaveVa = 0;
+  for (UINT16 i = 0; i < NumSections; i++) {
+    EFI_PHYSICAL_ADDRESS Sec = Base + PeOff + 24 + OptHdrSize + (UINTN)i * 40;
+    UINT32 SecVSize          = *(volatile UINT32 *)(UINTN)(Sec + 8);
+    UINT32 SecVA             = *(volatile UINT32 *)(UINTN)(Sec + 12);
+    UINT32 SecChars          = *(volatile UINT32 *)(UINTN)(Sec + 36);
+
+    if ((SecChars & 0x20000000U) != 0 &&
+        SmcRva >= SecVA && SmcRva < (UINT64)SecVA + SecVSize) {
+      UINT64 PageEnd = ((UINT64)SecVA + SecVSize + 0xFFFULL) & ~0xFFFULL;
+      if (PageEnd - ((UINT64)SecVA + SecVSize) >= 0x80ULL) {
+        CodeCaveVa = Base + PageEnd - 0x80ULL;
+      }
+      break;
+    }
+  }
+
+  if (CodeCaveVa == 0) {
+    return 0;
+  }
+
+  // Ensure the slack region is clean zeros before writing our code cave
+  for (UINTN i = 0; i < 0x50; i += 4) {
+    if (*(volatile UINT32 *)(UINTN)(CodeCaveVa + i) != 0) {
+      return 0;
+    }
+  }
+
+  INT64 Delta = (INT64)(CodeCaveVa - SmcSite);
+  if (Delta < -0x08000000LL || Delta >= 0x08000000LL || (Delta & 3) != 0) {
+    return 0;
+  }
+
+  // Translate the SlotVa literal address inside CodeCave to physical memory so
+  // SetVirtualAddressMap() can populate it with the kernel VA of gPsciSlotPa.
+  EFI_PHYSICAL_ADDRESS SlotVaLiteralPa = PsciPatchVaToPa(CodeCaveVa + 0x40);
+  if (SlotVaLiteralPa == 0) {
+    return 0;
+  }
+
+  // Emit PSCI SMC hook: intercepts PSCI_0_2_FN64_CPU_ON (0xC4000003) and
+  // PSCI_0_2_FN64_CPU_SUSPEND (0xC4000001), stores the real Windows entrypoint
+  // PA into the runtime data slot (cleaned to PoC), and substitutes X2 with our
+  // low-RAM trampoline PA (< 0xFEFFFFFF) before issuing SMC #0.
+  UINT32 Cave[20];
+  Cave[0]  = 0x180001D0U; // +0x00: LDR  W16, [PC, #0x38] (0xC4000003)
+  Cave[1]  = 0x6B10001FU; // +0x04: CMP  W0, W16
+  Cave[2]  = 0x54000080U; // +0x08: B.EQ +0x10 (+0x18)
+  Cave[3]  = 0x18000190U; // +0x0C: LDR  W16, [PC, #0x30] (0xC4000001)
+  Cave[4]  = 0x6B10001FU; // +0x10: CMP  W0, W16
+  Cave[5]  = 0x540000E1U; // +0x14: B.NE +0x1C (+0x30 = DoSmc)
+  Cave[6]  = 0x58000150U; // +0x18: LDR  X16, [PC, #0x28] (+0x40 = SlotVa)
+  Cave[7]  = 0xB40000B0U; // +0x1C: CBZ  X16, +0x14 (+0x30 = DoSmc)
+  Cave[8]  = 0xF9000202U; // +0x20: STR  X2, [X16]
+  Cave[9]  = 0xD50B7A30U; // +0x24: DC   CVAC, X16
+  Cave[10] = 0xD5033F9FU; // +0x28: DSB  SY
+  Cave[11] = 0x580000E2U; // +0x2C: LDR  X2, [PC, #0x1C] (+0x48 = TrampolinePa)
+  Cave[12] = 0xD4000003U; // +0x30: SMC  #0
+  Cave[13] = 0xD65F03C0U; // +0x34: RET
+  Cave[14] = 0xC4000003U; // +0x38: PSCI_0_2_FN64_CPU_ON
+  Cave[15] = 0xC4000001U; // +0x3C: PSCI_0_2_FN64_CPU_SUSPEND
+  Cave[16] = 0;           // +0x40: SlotVa low  (filled at SetVirtualAddressMap)
+  Cave[17] = 0;           // +0x44: SlotVa high
+  Cave[18] = (UINT32)(TrampolinePa & 0xFFFFFFFFULL);        // +0x48
+  Cave[19] = (UINT32)((TrampolinePa >> 32) & 0xFFFFFFFFULL); // +0x4C
+
+  CopyMemory(CodeCaveVa, (EFI_PHYSICAL_ADDRESS)(UINTN)Cave, sizeof(Cave));
+  PsciPatchFlushCache(CodeCaveVa, sizeof(Cave));
+
+  UINT32 BranchInsn = 0x14000000U | (((UINT32)(Delta >> 2)) & 0x03FFFFFFU);
+  CopyMemory(SmcSite, (EFI_PHYSICAL_ADDRESS)(UINTN)&BranchInsn, sizeof(BranchInsn));
+  PsciPatchFlushCache(SmcSite, sizeof(BranchInsn));
+
+  return SlotVaLiteralPa;
+}
+
+STATIC VOID
+EFIAPI
+KernelErrataPatcherVirtualAddressChange (
+    IN EFI_EVENT Event,
+    IN VOID     *Context)
+{
+  if (gPsciSlotVa != NULL) {
+    gRT->ConvertPointer(0, &gPsciSlotVa);
+    if (gPsciSlotVaLiteralPa != 0) {
+      *(volatile UINT64 *)(UINTN)gPsciSlotVaLiteralPa = (UINT64)(UINTN)gPsciSlotVa;
+      WriteBackDataCacheRange(
+          (VOID *)(UINTN)gPsciSlotVaLiteralPa, sizeof(UINT64));
+    }
+  }
+}
+
 #if SILENT == 0
 #define FirmwarePrint(x, ...) Print(x, __VA_ARGS__);
 #define ContextPrint(x, ...)                                                   \
@@ -207,6 +399,9 @@ KernelErrataPatcherExitBootServices(
 
   KernelErrataPatcherApplyReadACTLREL1Patches(returnAddress, SCAN_MAX, TRUE);
 
+  EFI_PHYSICAL_ADDRESS TrampolinePaLocal    = gPsciTrampolinePa;
+  EFI_PHYSICAL_ADDRESS SlotVaLiteralPaLocal = 0;
+
   /*
    * Switch context to (as defined by winload) application context
    * Within this context only the virtual addresses are valid
@@ -262,11 +457,17 @@ KernelErrataPatcherExitBootServices(
         kernelBase, kernelSize, FALSE);
     KernelErrataPatcherApplyPsciMemoryProtectionPatches(
         kernelBase, kernelSize, FALSE);
+    SlotVaLiteralPaLocal = KernelErrataPatcherApplyPsciLowRamTrampolinePatches(
+        kernelBase, kernelSize, TrampolinePaLocal);
   }
 
 exitToFirmware:
   // Switch back to firmware context before calling real ExitBootServices
   BlpArchSwitchContext(FirmwareContext);
+
+  if (SlotVaLiteralPaLocal != 0) {
+    gPsciSlotVaLiteralPa = SlotVaLiteralPaLocal;
+  }
 
 exit:
   FirmwarePrint(L"OslFwpKernelSetupPhase1   <- (phys) 0x%p\n", returnAddress);
@@ -280,6 +481,42 @@ EFIAPI
 KernelErrataPatcherEntryPoint(
     IN EFI_HANDLE ImageHandle, IN EFI_SYSTEM_TABLE *SystemTable)
 {
+  EFI_STATUS           Status;
+  EFI_PHYSICAL_ADDRESS TrampPa = 0xFEFF0000ULL;
+  EFI_PHYSICAL_ADDRESS SlotPa  = 0xFEFF0000ULL;
+
+  // Allocate a low-RAM (< 0xFEFFFFFF) runtime code trampoline and runtime data
+  // slot so secondary cores wake inside Unisoc SML's accepted entrypoint range
+  // even when Windows runs with full 4 GiB / 8 GiB RAM.
+  Status = gBS->AllocatePages(
+      AllocateMaxAddress, EfiRuntimeServicesCode, 1, &TrampPa);
+  if (!EFI_ERROR(Status) && TrampPa >= 0x80000000ULL &&
+      TrampPa <= 0xFEFFF000ULL) {
+    Status = gBS->AllocatePages(
+        AllocateMaxAddress, EfiRuntimeServicesData, 1, &SlotPa);
+    if (!EFI_ERROR(Status)) {
+      UINT32 *Tramp = (UINT32 *)(UINTN)TrampPa;
+      Tramp[0]      = 0x58000090U; // +0x00: LDR X16, [PC, #0x10] (SlotPa)
+      Tramp[1]      = 0xF9400210U; // +0x04: LDR X16, [X16]       (RealEntryPa)
+      Tramp[2]      = 0xD61F0200U; // +0x08: BR  X16              (X0 = ContextId)
+      Tramp[3]      = 0xD503201FU; // +0x0C: NOP
+      *(volatile UINT64 *)(UINTN)(TrampPa + 0x10) = SlotPa;
+      WriteBackInvalidateDataCacheRange((VOID *)(UINTN)TrampPa, 0x20);
+      InvalidateInstructionCacheRange((VOID *)(UINTN)TrampPa, 0x20);
+
+      *(volatile UINT64 *)(UINTN)SlotPa = 0;
+      WriteBackDataCacheRange((VOID *)(UINTN)SlotPa, sizeof(UINT64));
+
+      gPsciTrampolinePa = TrampPa;
+      gPsciSlotPa       = SlotPa;
+      gPsciSlotVa       = (VOID *)(UINTN)SlotPa;
+
+      gBS->CreateEventEx(
+          EVT_NOTIFY_SIGNAL, TPL_NOTIFY, KernelErrataPatcherVirtualAddressChange,
+          NULL, &gEfiEventVirtualAddressChangeGuid, &gVirtualAddrChangeEvt);
+    }
+  }
+
   EfiExitBootServices   = gBS->ExitBootServices;
   gBS->ExitBootServices = ExitBootServicesWrapper;
 
