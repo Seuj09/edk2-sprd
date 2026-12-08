@@ -153,7 +153,7 @@ jobs:
           # --- Generate catalogs & test-sign ---
           $inf2cat = Get-ChildItem "$wdkX64\bin" -Recurse -Filter "inf2cat.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
-          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=X6525 WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=X6525 WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256 -NotBefore (Get-Date "2020-01-01") -NotAfter (Get-Date "2035-01-01")
           Export-Certificate -Cert $cert -FilePath "C:\drv_out\x6525-test.cer" -Force | Out-Null
 
           foreach ($d in @("td4160hid", "sprdsdhc", "sprdbatt", "sprdmusbnet")) {
@@ -225,11 +225,14 @@ jobs:
             "@echo off",
             "echo === CPU CORES ===",
             "echo NUMBER_OF_PROCESSORS=%NUMBER_OF_PROCESSORS%",
-            "echo === BATTERY DEVICE & DIAG ===",
+            "echo === BCD ENTRIES ===",
+            "bcdedit /enum",
+            "echo === ACPI SPRD2730 BATTERY DEVICE ===",
+            "pnputil /enum-devices /instanceid ""ACPI\SPRD2730*""",
             "pnputil /enum-devices /class Battery",
             "reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdbatt\Diag",
-            "echo === USB RNDIS DEVICE & DIAG ===",
-            "pnputil /enum-devices /class Net",
+            "echo === ACPI SPRD0008 USB RNDIS DEVICE ===",
+            "pnputil /enum-devices /instanceid ""ACPI\SPRD0008*""",
             "reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdmusbnet\Diag",
             "echo === NETWORK ADAPTERS ===",
             "ipconfig /all",
