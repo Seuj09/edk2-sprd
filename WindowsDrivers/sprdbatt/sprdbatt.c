@@ -50,6 +50,30 @@ static WMI_QUERY_DATABLOCK_CALLBACK SprdBattQueryWmiDataBlock;
  * Low-level ADI (SPI4) MMIO access to SC2730 PMIC
  * -------------------------------------------------------------------------- */
 
+static VOID
+SprdBattDiagWrite(
+    _In_ PCWSTR Name,
+    _In_ ULONG Value
+    )
+{
+    UNICODE_STRING keyPath, valName;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE hKey = NULL;
+    ULONG disp = 0;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return;
+    }
+
+    RtlInitUnicodeString(&keyPath, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\sprdbatt\\Diag");
+    InitializeObjectAttributes(&oa, &keyPath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (NT_SUCCESS(ZwCreateKey(&hKey, KEY_WRITE, &oa, 0, NULL, REG_OPTION_VOLATILE, &disp))) {
+        RtlInitUnicodeString(&valName, Name);
+        (VOID)ZwSetValueKey(hKey, &valName, 0, REG_DWORD, &Value, sizeof(Value));
+        ZwClose(hKey);
+    }
+}
+
 static BOOLEAN
 SprdAdiRead16Locked(
     _In_  PSPRD_BATT_EXT DevExt,
@@ -586,7 +610,14 @@ SprdBattStartDevice(
     }
 
     /* Prime initial read-only battery sample (U-Boot/PMIC leaves FGU active) */
+    SprdBattDiagWrite(L"StartStage", 1);
     (VOID)SprdBattSampleHardware(DevExt, &initSample);
+    SprdBattDiagWrite(L"SampleValid", initSample.Valid ? 1U : 0U);
+    SprdBattDiagWrite(L"VoltMv", initSample.VoltageMv);
+    SprdBattDiagWrite(L"CurMa", (ULONG)initSample.CurrentMa);
+    SprdBattDiagWrite(L"Percent", initSample.Percent);
+    SprdBattDiagWrite(L"Vbus", initSample.VbusPresent ? 1U : 0U);
+    SprdBattDiagWrite(L"PowerState", initSample.PowerState);
 
     RtlZeroMemory(&miniInfo, sizeof(miniInfo));
     miniInfo.MajorVersion        = BATTERY_CLASS_MAJOR_VERSION;
@@ -605,11 +636,13 @@ SprdBattStartDevice(
     KeWaitForSingleObject(&DevExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
     status = BatteryClassInitializeDevice((PBATTERY_MINIPORT_INFO)&miniInfo, &DevExt->ClassHandle);
     KeReleaseMutex(&DevExt->ClassInitLock, FALSE);
+    SprdBattDiagWrite(L"ClassInitStatus", (ULONG)status);
     if (!NT_SUCCESS(status)) {
         MmUnmapIoSpace(DevExt->AdiBase, SPRD_ADI_MMIO_SIZE);
         DevExt->AdiBase = NULL;
         return status;
     }
+    SprdBattDiagWrite(L"StartStage", 2);
 
     RtlZeroMemory(&DevExt->WmiLibContext, sizeof(DevExt->WmiLibContext));
     DevExt->WmiLibContext.GuidCount         = 0;

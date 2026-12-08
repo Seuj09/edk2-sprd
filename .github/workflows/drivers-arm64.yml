@@ -193,32 +193,49 @@ jobs:
           )
           Set-Content -Path "C:\drv_out\3_install_usb_rndis.cmd" -Value ($usbCmd -join "`r`n") -Encoding ASCII
 
-          # --- Also create safe multi-entry SMP BCD setup script ---
+          # --- Also create safe multi-entry SMP BCD setup script (NO parentheses inside for /f!) ---
           $smpCmd = @(
             "@echo off",
-            "echo === [SMP] X6525 Safe Multi-Entry SMP BCD Setup (Legacy Text Menu) ===",
+            "echo === [SMP] X6525 Safe Multi-Entry SMP BCD Setup ===",
             "bcdedit /set {bootmgr} displaybootmenu yes",
             "bcdedit /set {bootmgr} timeout 15",
             "bcdedit /set {current} bootmenupolicy Legacy",
-            "bcdedit /set {current} description ""Windows 11 ARM64 (1 Core Safe)""",
-            "for /f ""tokens=2 delims={}"" %%i in ('bcdedit /copy {current} /d ""Windows 11 ARM64 (6 Cores A55)""') do set GUID6={%%i}",
+            "bcdedit /set {current} description ""Windows 11 ARM64 - 1 Core Safe""",
+            "for /f ""tokens=2 delims={}"" %%i in ('bcdedit /copy {current} /d ""Windows 11 ARM64 - 6 Cores A55""') do set ""GUID6={%%i}""",
             "echo Created 6-core BCD entry: %GUID6%",
             "bcdedit /set %GUID6% numproc 6",
             "bcdedit /set %GUID6% bootmenupolicy Legacy",
             "bcdedit /set %GUID6% testsigning on",
             "bcdedit /set %GUID6% nointegritychecks on",
-            "for /f ""tokens=2 delims={}"" %%i in ('bcdedit /copy {current} /d ""Windows 11 ARM64 (8 Cores SMP)""') do set GUID8={%%i}",
+            "for /f ""tokens=2 delims={}"" %%i in ('bcdedit /copy {current} /d ""Windows 11 ARM64 - 8 Cores SMP""') do set ""GUID8={%%i}""",
             "echo Created 8-core BCD entry: %GUID8%",
             "bcdedit /set %GUID8% numproc 8",
             "bcdedit /set %GUID8% bootmenupolicy Legacy",
             "bcdedit /set %GUID8% testsigning on",
             "bcdedit /set %GUID8% nointegritychecks on",
-            "bcdedit /enum /v",
+            "bcdedit /enum",
             "echo.",
             "echo Reboot and use Volume Up/Down + Power on the black text boot menu to pick 8 Cores or 6 Cores!",
             "pause"
           )
           Set-Content -Path "C:\drv_out\1_setup_smp_bcd.cmd" -Value ($smpCmd -join "`r`n") -Encoding ASCII
+
+          # --- Diagnostic check script for SMP, Battery, and USB RNDIS ---
+          $diagCmd = @(
+            "@echo off",
+            "echo === CPU CORES ===",
+            "echo NUMBER_OF_PROCESSORS=%NUMBER_OF_PROCESSORS%",
+            "echo === BATTERY DEVICE & DIAG ===",
+            "pnputil /enum-devices /class Battery",
+            "reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdbatt\Diag",
+            "echo === USB RNDIS DEVICE & DIAG ===",
+            "pnputil /enum-devices /class Net",
+            "reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdmusbnet\Diag",
+            "echo === NETWORK ADAPTERS ===",
+            "ipconfig /all",
+            "pause"
+          )
+          Set-Content -Path "C:\drv_out\4_check_status.cmd" -Value ($diagCmd -join "`r`n") -Encoding ASCII
 
           Compress-Archive -Path "C:\drv_out\*" -DestinationPath "C:\x6525-drivers-arm64.zip" -Force
           Get-Item "C:\x6525-drivers-arm64.zip" | Format-List Name, Length
@@ -235,3 +252,4 @@ jobs:
             C:\drv_out\1_setup_smp_bcd.cmd
             C:\drv_out\2_install_battery.cmd
             C:\drv_out\3_install_usb_rndis.cmd
+            C:\drv_out\4_check_status.cmd
