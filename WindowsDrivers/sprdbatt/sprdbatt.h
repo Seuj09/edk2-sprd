@@ -7,6 +7,7 @@
 #pragma once
 
 #include <ntddk.h>
+#include <wmilib.h>
 #include <batclass.h>
 
 /* UMS9230 ADI (SPI4) physical window */
@@ -70,6 +71,9 @@ typedef struct _SPRD_BATT_EXT {
     PDEVICE_OBJECT      Pdo;
     PDEVICE_OBJECT      LowerDevice;
     PVOID               ClassHandle;
+    KMUTEX              ClassInitLock;
+    WMILIB_CONTEXT      WmiLibContext;
+    BOOLEAN             WmiRegistered;
 
     PUCHAR              AdiBase;
     FAST_MUTEX          AdiLock;

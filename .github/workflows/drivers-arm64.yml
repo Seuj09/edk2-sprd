@@ -129,7 +129,7 @@ jobs:
             /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
             /OUT:"C:\drv_out\sprdbatt\sprdbatt.sys" `
             "C:\drv_out\sprdbatt\sprdbatt.obj" `
-            battc.lib ntoskrnl.lib hal.lib
+            battc.lib wmilib.lib ntoskrnl.lib hal.lib
           if ($LASTEXITCODE -ne 0) { throw "sprdbatt link failed" }
           Remove-Item "C:\drv_out\sprdbatt\*.obj" -Force
           Copy-Item "WindowsDrivers\sprdbatt\sprdbatt.inf" "C:\drv_out\sprdbatt\sprdbatt.inf" -Force
@@ -196,24 +196,26 @@ jobs:
           # --- Also create safe multi-entry SMP BCD setup script ---
           $smpCmd = @(
             "@echo off",
-            "echo === [SMP] X6525 Safe Multi-Entry SMP BCD Setup ===",
-            "echo Keeping current 1-core entry as safe default and adding 6-core (A55) + 8-core (A55+A75) entries...",
+            "echo === [SMP] X6525 Safe Multi-Entry SMP BCD Setup (Legacy Text Menu) ===",
             "bcdedit /set {bootmgr} displaybootmenu yes",
-            "bcdedit /set {bootmgr} timeout 5",
+            "bcdedit /set {bootmgr} timeout 15",
+            "bcdedit /set {current} bootmenupolicy Legacy",
             "bcdedit /set {current} description ""Windows 11 ARM64 (1 Core Safe)""",
             "for /f ""tokens=2 delims={}"" %%i in ('bcdedit /copy {current} /d ""Windows 11 ARM64 (6 Cores A55)""') do set GUID6={%%i}",
             "echo Created 6-core BCD entry: %GUID6%",
             "bcdedit /set %GUID6% numproc 6",
+            "bcdedit /set %GUID6% bootmenupolicy Legacy",
             "bcdedit /set %GUID6% testsigning on",
             "bcdedit /set %GUID6% nointegritychecks on",
             "for /f ""tokens=2 delims={}"" %%i in ('bcdedit /copy {current} /d ""Windows 11 ARM64 (8 Cores SMP)""') do set GUID8={%%i}",
             "echo Created 8-core BCD entry: %GUID8%",
             "bcdedit /set %GUID8% numproc 8",
+            "bcdedit /set %GUID8% bootmenupolicy Legacy",
             "bcdedit /set %GUID8% testsigning on",
             "bcdedit /set %GUID8% nointegritychecks on",
             "bcdedit /enum /v",
             "echo.",
-            "echo Reboot and pick '8 Cores SMP' (or '6 Cores A55')!",
+            "echo Reboot and use Volume Up/Down + Power on the black text boot menu to pick 8 Cores or 6 Cores!",
             "pause"
           )
           Set-Content -Path "C:\drv_out\1_setup_smp_bcd.cmd" -Value ($smpCmd -join "`r`n") -Encoding ASCII

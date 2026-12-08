@@ -43,6 +43,8 @@ static BCLASS_DISABLE_STATUS_NOTIFY_CALLBACK SprdBattDisableStatusNotify;
 
 static KDEFERRED_ROUTINE  SprdBattPollDpc;
 static IO_WORKITEM_ROUTINE SprdBattPollWorker;
+static WMI_QUERY_REGINFO_CALLBACK   SprdBattQueryWmiRegInfo;
+static WMI_QUERY_DATABLOCK_CALLBACK SprdBattQueryWmiDataBlock;
 
 /* --------------------------------------------------------------------------
  * Low-level ADI (SPI4) MMIO access to SC2730 PMIC
@@ -600,11 +602,22 @@ SprdBattStartDevice(
     miniInfo.DeviceName          = NULL;
     miniInfo.Fdo                 = DevExt->Fdo;
 
+    KeWaitForSingleObject(&DevExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
     status = BatteryClassInitializeDevice((PBATTERY_MINIPORT_INFO)&miniInfo, &DevExt->ClassHandle);
+    KeReleaseMutex(&DevExt->ClassInitLock, FALSE);
     if (!NT_SUCCESS(status)) {
         MmUnmapIoSpace(DevExt->AdiBase, SPRD_ADI_MMIO_SIZE);
         DevExt->AdiBase = NULL;
         return status;
+    }
+
+    RtlZeroMemory(&DevExt->WmiLibContext, sizeof(DevExt->WmiLibContext));
+    DevExt->WmiLibContext.GuidCount         = 0;
+    DevExt->WmiLibContext.GuidList          = NULL;
+    DevExt->WmiLibContext.QueryWmiRegInfo   = SprdBattQueryWmiRegInfo;
+    DevExt->WmiLibContext.QueryWmiDataBlock = SprdBattQueryWmiDataBlock;
+    if (NT_SUCCESS(IoWMIRegistrationControl(DevExt->Fdo, WMIREG_ACTION_REGISTER))) {
+        DevExt->WmiRegistered = TRUE;
     }
 
     InterlockedExchange(&DevExt->Stopping, 0);
@@ -644,10 +657,17 @@ SprdBattStopDevice(
         DevExt->PollWorkItem = NULL;
     }
 
+    if (DevExt->WmiRegistered) {
+        (VOID)IoWMIRegistrationControl(DevExt->Fdo, WMIREG_ACTION_DEREGISTER);
+        DevExt->WmiRegistered = FALSE;
+    }
+
+    KeWaitForSingleObject(&DevExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
     if (DevExt->ClassHandle != NULL) {
         BatteryClassUnload(DevExt->ClassHandle);
         DevExt->ClassHandle = NULL;
     }
+    KeReleaseMutex(&DevExt->ClassInitLock, FALSE);
 
     if (DevExt->AdiBase != NULL) {
         MmUnmapIoSpace(DevExt->AdiBase, SPRD_ADI_MMIO_SIZE);
@@ -717,9 +737,11 @@ SprdBattDeviceControl(
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)DeviceObject->DeviceExtension;
     NTSTATUS status = STATUS_NOT_SUPPORTED;
 
+    KeWaitForSingleObject(&devExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
     if (devExt->ClassHandle != NULL) {
         status = BatteryClassIoctl(devExt->ClassHandle, Irp);
     }
+    KeReleaseMutex(&devExt->ClassInitLock, FALSE);
 
     if (status == STATUS_NOT_SUPPORTED) {
         IoSkipCurrentIrpStackLocation(Irp);
@@ -792,14 +814,95 @@ SprdBattPower(
 }
 
 static NTSTATUS
+SprdBattQueryWmiRegInfo(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Out_ PULONG RegFlags,
+    _Out_ PUNICODE_STRING InstanceName,
+    _Out_ PUNICODE_STRING *RegistryPath,
+    _Out_ PUNICODE_STRING MofResourceName,
+    _Out_ PDEVICE_OBJECT *Pdo
+    )
+{
+    PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)DeviceObject->DeviceExtension;
+    UNREFERENCED_PARAMETER(InstanceName);
+    UNREFERENCED_PARAMETER(RegistryPath);
+    UNREFERENCED_PARAMETER(MofResourceName);
+
+    *RegFlags = WMIREG_FLAG_INSTANCE_PDO;
+    *Pdo = devExt->Pdo;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+SprdBattQueryWmiDataBlock(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ ULONG GuidIndex,
+    _In_ ULONG InstanceIndex,
+    _In_ ULONG InstanceCount,
+    _Inout_ PULONG InstanceLengthArray,
+    _In_ ULONG BufferAvail,
+    _Out_writes_bytes_(BufferAvail) PUCHAR Buffer
+    )
+{
+    PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)DeviceObject->DeviceExtension;
+    NTSTATUS status = STATUS_WMI_GUID_NOT_FOUND;
+
+    if (devExt->ClassHandle != NULL) {
+        status = BatteryClassQueryWmiDataBlock(
+            devExt->ClassHandle,
+            DeviceObject,
+            Irp,
+            GuidIndex,
+            InstanceLengthArray,
+            BufferAvail,
+            Buffer
+        );
+    }
+
+    if (status == STATUS_WMI_GUID_NOT_FOUND) {
+        status = WmiCompleteRequest(DeviceObject, Irp, status, 0, IO_NO_INCREMENT);
+    }
+
+    UNREFERENCED_PARAMETER(InstanceIndex);
+    UNREFERENCED_PARAMETER(InstanceCount);
+    return status;
+}
+
+static NTSTATUS
 SprdBattSystemControl(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PIRP Irp
     )
 {
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)DeviceObject->DeviceExtension;
-    IoSkipCurrentIrpStackLocation(Irp);
-    return IoCallDriver(devExt->LowerDevice, Irp);
+    SYSCTL_IRP_DISPOSITION disposition = IrpForward;
+    NTSTATUS status = STATUS_NOT_IMPLEMENTED;
+
+    KeWaitForSingleObject(&devExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
+    if (devExt->ClassHandle != NULL) {
+        status = BatteryClassSystemControl(
+            devExt->ClassHandle,
+            &devExt->WmiLibContext,
+            DeviceObject,
+            Irp,
+            &disposition
+        );
+    }
+    KeReleaseMutex(&devExt->ClassInitLock, FALSE);
+
+    switch (disposition) {
+    case IrpProcessed:
+        return status;
+    case IrpNotCompleted:
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return status;
+    case IrpForward:
+    case IrpNotWmi:
+    default:
+        IoSkipCurrentIrpStackLocation(Irp);
+        return IoCallDriver(devExt->LowerDevice, Irp);
+    }
 }
 
 NTSTATUS
@@ -831,6 +934,7 @@ SprdBattAddDevice(
     devExt->Fdo = fdo;
     devExt->Pdo = PhysicalDeviceObject;
 
+    KeInitializeMutex(&devExt->ClassInitLock, 0);
     ExInitializeFastMutex(&devExt->AdiLock);
     ExInitializeFastMutex(&devExt->StateLock);
     KeInitializeTimer(&devExt->PollTimer);

@@ -29,6 +29,14 @@ sprdbatt.sys = 1,,
 
 [SprdBatt_Inst.NT]
 CopyFiles = SprdBatt_CopyFiles
+Include   = battery.inf
+Needs     = Battery_Inst
+
+[SprdBatt_Inst.NT.HW]
+AddReg = SprdBatt_HW_AddReg
+
+[SprdBatt_HW_AddReg]
+HKR,,Security,,"D:P(A;;GA;;;AU)(A;;GA;;;S-1-15-2-1)"
 
 [SprdBatt_CopyFiles]
 sprdbatt.sys

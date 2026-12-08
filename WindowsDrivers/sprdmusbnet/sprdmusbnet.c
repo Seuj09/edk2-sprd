@@ -224,6 +224,25 @@ static VOID SleepMs(ULONG ms) {
     KeDelayExecutionThread(KernelMode, FALSE, &interval);
 }
 
+static VOID MusbDiagWrite(PCWSTR Name, ULONG Value) {
+    UNICODE_STRING keyPath, valName;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE hKey = NULL;
+    ULONG disp = 0;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return;
+    }
+
+    RtlInitUnicodeString(&keyPath, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\sprdmusbnet\\Diag");
+    InitializeObjectAttributes(&oa, &keyPath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (NT_SUCCESS(ZwCreateKey(&hKey, KEY_WRITE, &oa, 0, NULL, REG_OPTION_VOLATILE, &disp))) {
+        RtlInitUnicodeString(&valName, Name);
+        (VOID)ZwSetValueKey(hKey, &valName, 0, REG_DWORD, &Value, sizeof(Value));
+        ZwClose(hKey);
+    }
+}
+
 /* ==========================================================================
  * UMS9230 USB2 PHY & MUSB Peripheral Bring-up
  * ========================================================================== */
@@ -231,6 +250,11 @@ static VOID SleepMs(ULONG ms) {
 static VOID SprdUsbPhyInitPeripheral(PSPRD_NET_ADAPTER a) {
     USHORT v;
     ULONG i;
+
+    /* 0. Ensure AON ADI & ANA clocks are enabled via atomic SET alias */
+    WRITE_REGISTER_ULONG((PULONG)(a->AonApbBase + 0x1000U + AON_APB_EB2), BIT_AON_ADI_EB);
+    WRITE_REGISTER_ULONG((PULONG)(a->AonApbBase + 0x1000U + AON_APB_EB1), BIT_AON_OTG_UTMI_EB | BIT_AON_ANA_EB);
+    KeMemoryBarrier();
 
     /* 1. Power up SC2730 LDO_VDDUSB33 at 3.3V */
     v = AdiRead16(a, SC2730_LDO_USB33_VOL);
@@ -243,7 +267,7 @@ static VOID SprdUsbPhyInitPeripheral(PSPRD_NET_ADAPTER a) {
     }
 
     /* 2. Enable AON_APB USB clocks (using atomic SET alias +0x1000) & power on ANLG_PHY_G2 */
-    WRITE_REGISTER_ULONG((PULONG)(a->AonApbBase + 0x1000U + AON_APB_EB1), BIT_AON_OTG_UTMI_EB);
+    WRITE_REGISTER_ULONG((PULONG)(a->AonApbBase + 0x1000U + AON_APB_EB1), BIT_AON_OTG_UTMI_EB | BIT_AON_ANA_EB);
     WRITE_REGISTER_ULONG((PULONG)(a->AonApbBase + 0x1000U + AON_APB_CGM_REG1), BIT_AON_CGM_OTG_REF_EN | BIT_AON_CGM_DPHY_REF_EN);
     KeMemoryBarrier();
     RegUpdate32(a->PhyG2Base, PHY_G2_ISO_SW, BIT_PHY_ISO_SW_EN, 0);
@@ -332,6 +356,14 @@ static VOID MusbCoreStart(PSPRD_NET_ADAPTER a) {
 
     /* Connect pull-up in High-Speed capable Peripheral mode */
     MusbW8(a, MUSB_POWER, MUSB_POWER_HSENAB | MUSB_POWER_SOFTCONN);
+
+    MusbDiagWrite(L"PhyInit", 1);
+    MusbDiagWrite(L"PowerReg", (ULONG)MusbR8(a, MUSB_POWER));
+    MusbDiagWrite(L"DevCtlReg", (ULONG)MusbR8(a, MUSB_DEVCTL));
+    MusbDiagWrite(L"BusResets", 0);
+    MusbDiagWrite(L"SetupPkts", 0);
+    MusbDiagWrite(L"Configured", 0);
+    MusbDiagWrite(L"LinkUp", 0);
 }
 
 static VOID MusbCoreStop(PSPRD_NET_ADAPTER a) {
@@ -386,6 +418,7 @@ static VOID SprdNetIndicateLink(PSPRD_NET_ADAPTER a, BOOLEAN up) {
         return;
     }
     a->LinkUp = up;
+    MusbDiagWrite(L"LinkUp", up ? 1U : 0U);
 
     NdisZeroMemory(&linkState, sizeof(linkState));
     linkState.Header.Type     = NDIS_OBJECT_TYPE_DEFAULT;
@@ -665,6 +698,10 @@ static VOID Ep0Stall(PSPRD_NET_ADAPTER a) {
 static VOID Ep0HandleSetup(PSPRD_NET_ADAPTER a, const USB_SETUP_PACKET *s) {
     UCHAR reqType = s->bmRequestType & 0x60U;
     a->LastSetup = *s;
+    a->DiagSetupPkts++;
+    if (a->DiagSetupPkts <= 8 || (a->DiagSetupPkts % 16) == 0) {
+        MusbDiagWrite(L"SetupPkts", a->DiagSetupPkts);
+    }
 
     /* 1. Microsoft OS 1.0 Extended Compat ID Vendor Request */
     if (reqType == 0x40U && s->bRequest == USB_MS_OS_VENDOR_CODE && s->wIndex == 0x0004U) {
@@ -776,6 +813,7 @@ static VOID Ep0HandleSetup(PSPRD_NET_ADAPTER a, const USB_SETUP_PACKET *s) {
 
     case USB_REQ_SET_CONFIGURATION:
         a->Configured = (UCHAR)(s->wValue & 0xFFU);
+        MusbDiagWrite(L"Configured", (ULONG)a->Configured);
         if (a->Configured != 0) {
             MusbConfigureEndpoints(a);
         } else {
@@ -1081,6 +1119,10 @@ static VOID SprdUsbWorkerThread(PVOID Context) {
             intrUsb = MusbR8(a, MUSB_INTRUSB);
             if (intrUsb & MUSB_INTR_RESET) {
                 UCHAR pwr = MusbR8(a, MUSB_POWER);
+                a->DiagBusResets++;
+                MusbDiagWrite(L"BusResets", a->DiagBusResets);
+                MusbDiagWrite(L"PowerReg", (ULONG)pwr);
+                MusbDiagWrite(L"DevCtlReg", (ULONG)MusbR8(a, MUSB_DEVCTL));
                 a->HighSpeed         = ((pwr & MUSB_POWER_HSMODE) != 0);
                 a->Configured        = 0;
                 a->SetAddressPending = FALSE;

@@ -41,12 +41,15 @@
 
 /* AON_APB regs (sprd,qogirl6-regs.h) */
 #define AON_APB_EB1                     0x0004U
+#define AON_APB_EB2                     0x0008U
 #define AON_APB_RST1                    0x0010U
 #define AON_APB_CGM_REG1                0x0138U
 #define AON_APB_OTG_PHY_TEST            0x0204U
 #define AON_APB_OTG_PHY_CTRL            0x0208U
 
 #define BIT_AON_OTG_UTMI_EB             (1U << 8)
+#define BIT_AON_ANA_EB                  (1U << 12)
+#define BIT_AON_ADI_EB                  (1U << 9)
 #define BIT_AON_OTG_UTMI_SOFT_RST       (1U << 8)
 #define BIT_AON_OTG_PHY_SOFT_RST        (1U << 9)
 #define BIT_AON_CGM_DPHY_REF_EN         (1U << 10)
@@ -304,11 +307,13 @@ typedef struct _SPRD_NET_ADAPTER {
     PMDL            RxEthMdl;
     PNET_BUFFER_LIST RxNbl;
 
-    /* Statistics */
+    /* Statistics & Diag */
     ULONG64         TxPackets;
     ULONG64         RxPackets;
     ULONG64         TxBytes;
     ULONG64         RxBytes;
     ULONG64         TxErrors;
     ULONG64         RxErrors;
+    ULONG           DiagBusResets;
+    ULONG           DiagSetupPkts;
 } SPRD_NET_ADAPTER, *PSPRD_NET_ADAPTER;
