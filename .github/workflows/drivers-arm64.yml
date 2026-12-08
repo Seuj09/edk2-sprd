@@ -240,6 +240,81 @@ jobs:
           )
           Set-Content -Path "C:\drv_out\4_check_status.cmd" -Value ($diagCmd -join "`r`n") -Encoding ASCII
 
+          # --- Short one-tap PowerShell runner: go.cmd (SMP 8/6 cores + Dual-Config USB Ethernet, NO BSOD) ---
+          $goPs1 = @(
+            '$ErrorActionPreference = "Continue"',
+            '$dir = Split-Path -Parent $MyInvocation.MyCommand.Path',
+            '$log = Join-Path $dir "go_log.txt"',
+            'Start-Transcript -Path $log -Force',
+            'Write-Host "=== [1/4] Trusting X6525 Test Certificate ==="',
+            'certutil -addstore -f Root (Join-Path $dir "x6525-test.cer")',
+            'certutil -addstore -f TrustedPublisher (Join-Path $dir "x6525-test.cer")',
+            'Write-Host "=== [2/4] Configuring SMP Legacy Boot Menu (1 / 6 / 8 Cores) ==="',
+            'bcdedit /set "{bootmgr}" displaybootmenu yes',
+            'bcdedit /set "{bootmgr}" timeout 15',
+            'bcdedit /set "{current}" bootmenupolicy Legacy',
+            'bcdedit /set "{current}" description "Windows 11 - 1 Core Safe"',
+            '$existing = (bcdedit /enum) -join "`n"',
+            'if ($existing -notmatch "8 Cores") {',
+            '  $o8 = (bcdedit /copy "{current}" /d "Windows 11 - 8 Cores SMP") -join " "',
+            '  if ($o8 -match "\{[0-9a-fA-F-]+\}") {',
+            '    $g8 = $Matches[0]',
+            '    bcdedit /set $g8 numproc 8',
+            '    bcdedit /set $g8 bootmenupolicy Legacy',
+            '    bcdedit /set $g8 testsigning on',
+            '    bcdedit /set $g8 nointegritychecks on',
+            '    bcdedit /displayorder $g8 /addlast',
+            '  }',
+            '}',
+            'if ($existing -notmatch "6 Cores") {',
+            '  $o6 = (bcdedit /copy "{current}" /d "Windows 11 - 6 Cores A55") -join " "',
+            '  if ($o6 -match "\{[0-9a-fA-F-]+\}") {',
+            '    $g6 = $Matches[0]',
+            '    bcdedit /set $g6 numproc 6',
+            '    bcdedit /set $g6 bootmenupolicy Legacy',
+            '    bcdedit /set $g6 testsigning on',
+            '    bcdedit /set $g6 nointegritychecks on',
+            '    bcdedit /displayorder $g6 /addlast',
+            '  }',
+            '}',
+            'bcdedit /enum "{bootmgr}"',
+            'Write-Host "=== [3/4] Installing Dual-Config USB Ethernet (RNDIS + CDC-ECM eth0) ==="',
+            'pnputil /add-driver (Join-Path $dir "sprdmusbnet\sprdmusbnet.inf") /install',
+            'Write-Host "=== [4/4] Status Snapshot ==="',
+            'Write-Host "NUMBER_OF_PROCESSORS=$env:NUMBER_OF_PROCESSORS"',
+            'pnputil /enum-devices /instanceid "ACPI\SPRD0008*"',
+            'reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdmusbnet\Diag',
+            'ipconfig /all',
+            'Stop-Transcript',
+            'Write-Host "DONE! Reboot now to test 8 Cores / 6 Cores + USB Ethernet tethering!"',
+            'Write-Host "To test Battery with live crash trace later, run: C:\X6525_Drivers\batt.cmd"',
+            'Read-Host "Press Enter to close"'
+          )
+          Set-Content -Path "C:\drv_out\go.ps1" -Value ($goPs1 -join "`r`n") -Encoding ASCII
+
+          $goCmd = @(
+            "@echo off",
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command ""Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File ""%~dp0go.ps1""' -Verb RunAs"""
+          )
+          Set-Content -Path "C:\drv_out\go.cmd" -Value ($goCmd -join "`r`n") -Encoding ASCII
+
+          $battTraceCmd = @(
+            "@echo off",
+            "net session >nul 2>&1 || (powershell -NoProfile -Command ""Start-Process '%~f0' -Verb RunAs"" & exit /b)",
+            "cd /d ""%~dp0""",
+            "echo === Installing SC2730 Battery Driver with write-through trace ===",
+            "echo Trace file: C:\X6525_Drivers\batt_trace.txt",
+            "del /f /q ""%~dp0batt_trace.txt"" 2>nul",
+            "echo --- pnputil start --- > ""%~dp0batt_trace.txt""",
+            "certutil -addstore -f Root ""%~dp0x6525-test.cer""",
+            "certutil -addstore -f TrustedPublisher ""%~dp0x6525-test.cer""",
+            "pnputil /add-driver ""%~dp0sprdbatt\sprdbatt.inf"" /install",
+            "echo --- pnputil done --- >> ""%~dp0batt_trace.txt""",
+            "type ""%~dp0batt_trace.txt""",
+            "pause"
+          )
+          Set-Content -Path "C:\drv_out\batt.cmd" -Value ($battTraceCmd -join "`r`n") -Encoding ASCII
+
           Compress-Archive -Path "C:\drv_out\*" -DestinationPath "C:\x6525-drivers-arm64.zip" -Force
           Get-Item "C:\x6525-drivers-arm64.zip" | Format-List Name, Length
 
@@ -256,3 +331,6 @@ jobs:
             C:\drv_out\2_install_battery.cmd
             C:\drv_out\3_install_usb_rndis.cmd
             C:\drv_out\4_check_status.cmd
+            C:\drv_out\go.cmd
+            C:\drv_out\go.ps1
+            C:\drv_out\batt.cmd

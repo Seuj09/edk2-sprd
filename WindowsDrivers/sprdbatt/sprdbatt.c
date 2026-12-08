@@ -47,6 +47,78 @@ static WMI_QUERY_REGINFO_CALLBACK   SprdBattQueryWmiRegInfo;
 static WMI_QUERY_DATABLOCK_CALLBACK SprdBattQueryWmiDataBlock;
 
 /* --------------------------------------------------------------------------
+ * Write-through file logger -> C:\X6525_Drivers\batt_trace.txt
+ * -------------------------------------------------------------------------- */
+
+static VOID
+SprdBattTrace(
+    _In_ PCSTR Msg
+    )
+{
+    UNICODE_STRING path;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    HANDLE hFile = NULL;
+    ULONG len = 0;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return;
+    }
+
+    while (Msg[len] != '\0' && len < 240) {
+        len++;
+    }
+    if (len == 0) {
+        return;
+    }
+
+    RtlInitUnicodeString(&path, L"\\??\\C:\\X6525_Drivers\\batt_trace.txt");
+    InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+
+    if (NT_SUCCESS(ZwCreateFile(
+            &hFile,
+            FILE_APPEND_DATA | SYNCHRONIZE,
+            &oa,
+            &iosb,
+            NULL,
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_OPEN_IF,
+            FILE_SYNCHRONOUS_IO_NONALERT | FILE_WRITE_THROUGH,
+            NULL,
+            0))) {
+        (VOID)ZwWriteFile(hFile, NULL, NULL, NULL, &iosb, (PVOID)Msg, len, NULL, NULL);
+        ZwClose(hFile);
+    }
+}
+
+static VOID
+SprdBattTraceU32(
+    _In_ PCSTR Prefix,
+    _In_ ULONG Val
+    )
+{
+    CHAR buf[128];
+    ULONG p = 0;
+    static const CHAR hex[] = "0123456789ABCDEF";
+    LONG shift;
+
+    while (Prefix[p] != '\0' && p < 96) {
+        buf[p] = Prefix[p];
+        p++;
+    }
+    buf[p++] = '0';
+    buf[p++] = 'x';
+    for (shift = 28; shift >= 0; shift -= 4) {
+        buf[p++] = hex[(Val >> shift) & 0xFU];
+    }
+    buf[p++] = '\r';
+    buf[p++] = '\n';
+    buf[p]   = '\0';
+    SprdBattTrace(buf);
+}
+
+/* --------------------------------------------------------------------------
  * Low-level ADI (SPI4) MMIO access to SC2730 PMIC
  * -------------------------------------------------------------------------- */
 
@@ -364,6 +436,7 @@ SprdBattQueryTag(
     )
 {
     UNREFERENCED_PARAMETER(Context);
+    SprdBattTrace("CB: QueryTag\r\n");
     *BatteryTag = SPRD_BATT_TAG;
     return STATUS_SUCCESS;
 }
@@ -406,7 +479,17 @@ SprdBattQueryInformation(
 
     UNREFERENCED_PARAMETER(AtRate);
 
+    static ULONG qiCnt = 0;
+    if (qiCnt < 8) {
+        qiCnt++;
+        SprdBattTraceU32("CB: QueryInfo Level=", (ULONG)Level);
+    }
     *ReturnedLength = 0;
+    static ULONG qsCnt = 0;
+    if (qsCnt < 4) {
+        qsCnt++;
+        SprdBattTrace("CB: QueryStatus\r\n");
+    }
     if (BatteryTag != SPRD_BATT_TAG) {
         return STATUS_NO_SUCH_DEVICE;
     }
@@ -503,6 +586,11 @@ SprdBattSetInformation(
     UNREFERENCED_PARAMETER(Context);
     UNREFERENCED_PARAMETER(Buffer);
 
+    static ULONG qsCnt = 0;
+    if (qsCnt < 4) {
+        qsCnt++;
+        SprdBattTrace("CB: QueryStatus\r\n");
+    }
     if (BatteryTag != SPRD_BATT_TAG) {
         return STATUS_NO_SUCH_DEVICE;
     }
@@ -524,6 +612,11 @@ SprdBattQueryStatus(
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)Context;
     SPRD_BATT_SAMPLE sample;
 
+    static ULONG qsCnt = 0;
+    if (qsCnt < 4) {
+        qsCnt++;
+        SprdBattTrace("CB: QueryStatus\r\n");
+    }
     if (BatteryTag != SPRD_BATT_TAG) {
         return STATUS_NO_SUCH_DEVICE;
     }
@@ -558,6 +651,11 @@ SprdBattSetStatusNotify(
 {
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)Context;
 
+    static ULONG qsCnt = 0;
+    if (qsCnt < 4) {
+        qsCnt++;
+        SprdBattTrace("CB: QueryStatus\r\n");
+    }
     if (BatteryTag != SPRD_BATT_TAG) {
         return STATUS_NO_SUCH_DEVICE;
     }
@@ -599,6 +697,7 @@ SprdBattStartDevice(
     SPRD_BATT_SAMPLE initSample;
     NTSTATUS status;
 
+    SprdBattTrace("S1: StartDevice enter\r\n");
     pa.QuadPart = SPRD_ADI_PHYS_BASE;
     DevExt->AdiBase = (PUCHAR)MmMapIoSpaceEx(
         pa,
@@ -606,12 +705,19 @@ SprdBattStartDevice(
         PAGE_READWRITE | PAGE_NOCACHE
     );
     if (DevExt->AdiBase == NULL) {
+        SprdBattTrace("S1E: MmMapIoSpaceEx FAILED\r\n");
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+    SprdBattTrace("S2: MmMapIoSpaceEx OK\r\n");
 
     /* Prime initial read-only battery sample (U-Boot/PMIC leaves FGU active) */
     SprdBattDiagWrite(L"StartStage", 1);
     (VOID)SprdBattSampleHardware(DevExt, &initSample);
+    SprdBattTraceU32("S3: SampleValid=", initSample.Valid ? 1U : 0U);
+    SprdBattTraceU32("S3: VoltMv=", initSample.VoltageMv);
+    SprdBattTraceU32("S3: CurMa=", (ULONG)initSample.CurrentMa);
+    SprdBattTraceU32("S3: Percent=", initSample.Percent);
+    SprdBattTraceU32("S3: Vbus=", initSample.VbusPresent ? 1U : 0U);
     SprdBattDiagWrite(L"SampleValid", initSample.Valid ? 1U : 0U);
     SprdBattDiagWrite(L"VoltMv", initSample.VoltageMv);
     SprdBattDiagWrite(L"CurMa", (ULONG)initSample.CurrentMa);
@@ -633,9 +739,11 @@ SprdBattStartDevice(
     miniInfo.DeviceName          = NULL;
     miniInfo.Fdo                 = DevExt->Fdo;
 
+    SprdBattTrace("S4: Calling BatteryClassInitializeDevice\r\n");
     KeWaitForSingleObject(&DevExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
     status = BatteryClassInitializeDevice((PBATTERY_MINIPORT_INFO)&miniInfo, &DevExt->ClassHandle);
     KeReleaseMutex(&DevExt->ClassInitLock, FALSE);
+    SprdBattTraceU32("S5: BatteryClassInitializeDevice status=", (ULONG)status);
     SprdBattDiagWrite(L"ClassInitStatus", (ULONG)status);
     if (!NT_SUCCESS(status)) {
         MmUnmapIoSpace(DevExt->AdiBase, SPRD_ADI_MMIO_SIZE);
@@ -649,9 +757,11 @@ SprdBattStartDevice(
     DevExt->WmiLibContext.GuidList          = NULL;
     DevExt->WmiLibContext.QueryWmiRegInfo   = SprdBattQueryWmiRegInfo;
     DevExt->WmiLibContext.QueryWmiDataBlock = SprdBattQueryWmiDataBlock;
+    SprdBattTrace("S6: Calling IoWMIRegistrationControl\r\n");
     if (NT_SUCCESS(IoWMIRegistrationControl(DevExt->Fdo, WMIREG_ACTION_REGISTER))) {
         DevExt->WmiRegistered = TRUE;
     }
+    SprdBattTrace("S7: StartDevice returning SUCCESS\r\n");
 
     InterlockedExchange(&DevExt->Stopping, 0);
     DevExt->PollWorkItem = IoAllocateWorkItem(DevExt->Fdo);
@@ -770,11 +880,19 @@ SprdBattDeviceControl(
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)DeviceObject->DeviceExtension;
     NTSTATUS status = STATUS_NOT_SUPPORTED;
 
+    static ULONG ioCnt = 0;
+    if (ioCnt < 6) {
+        ioCnt++;
+        SprdBattTrace("IRP: DeviceControl enter\r\n");
+    }
     KeWaitForSingleObject(&devExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
     if (devExt->ClassHandle != NULL) {
         status = BatteryClassIoctl(devExt->ClassHandle, Irp);
     }
     KeReleaseMutex(&devExt->ClassInitLock, FALSE);
+    if (ioCnt <= 6) {
+        SprdBattTraceU32("IRP: BatteryClassIoctl status=", (ULONG)status);
+    }
 
     if (status == STATUS_NOT_SUPPORTED) {
         IoSkipCurrentIrpStackLocation(Irp);
@@ -796,7 +914,9 @@ SprdBattPnp(
 
     switch (irpSp->MinorFunction) {
     case IRP_MN_START_DEVICE:
+        SprdBattTrace("P1: IRP_MN_START_DEVICE\r\n");
         status = SprdBattForwardSync(devExt, Irp);
+        SprdBattTraceU32("P2: ForwardSync status=", (ULONG)status);
         if (NT_SUCCESS(status)) {
             status = SprdBattStartDevice(devExt);
         }
@@ -912,6 +1032,11 @@ SprdBattSystemControl(
     SYSCTL_IRP_DISPOSITION disposition = IrpForward;
     NTSTATUS status = STATUS_NOT_IMPLEMENTED;
 
+    static ULONG wmiCnt = 0;
+    if (wmiCnt < 4) {
+        wmiCnt++;
+        SprdBattTrace("IRP: SystemControl enter\r\n");
+    }
     KeWaitForSingleObject(&devExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
     if (devExt->ClassHandle != NULL) {
         status = BatteryClassSystemControl(
@@ -923,6 +1048,9 @@ SprdBattSystemControl(
         );
     }
     KeReleaseMutex(&devExt->ClassInitLock, FALSE);
+    if (wmiCnt <= 4) {
+        SprdBattTraceU32("IRP: SystemControl disp=", (ULONG)disposition);
+    }
 
     switch (disposition) {
     case IrpProcessed:
@@ -948,6 +1076,7 @@ SprdBattAddDevice(
     PSPRD_BATT_EXT devExt;
     NTSTATUS status;
 
+    SprdBattTrace("A1: AddDevice enter\r\n");
     status = IoCreateDevice(
         DriverObject,
         sizeof(SPRD_BATT_EXT),
@@ -983,6 +1112,7 @@ SprdBattAddDevice(
     fdo->Flags |= DO_BUFFERED_IO | DO_POWER_PAGABLE;
     fdo->Flags &= ~DO_DEVICE_INITIALIZING;
 
+    SprdBattTrace("A2: AddDevice OK\r\n");
     return STATUS_SUCCESS;
 }
 
@@ -1011,5 +1141,6 @@ DriverEntry(
     DriverObject->MajorFunction[IRP_MJ_POWER]      = SprdBattPower;
     DriverObject->MajorFunction[IRP_MJ_SYSTEM_CONTROL] = SprdBattSystemControl;
 
+    SprdBattTrace("D0: DriverEntry OK\r\n");
     return STATUS_SUCCESS;
 }
