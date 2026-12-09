@@ -59,6 +59,10 @@ SprdBattTrace(
     _In_ PCSTR Msg
     )
 {
+#ifndef SPRD_FILE_TRACE
+    UNREFERENCED_PARAMETER(Msg);
+    return;
+#else
     UNICODE_STRING path;
     OBJECT_ATTRIBUTES oa;
     IO_STATUS_BLOCK iosb;
@@ -94,6 +98,7 @@ SprdBattTrace(
         (VOID)ZwWriteFile(hFile, NULL, NULL, NULL, &iosb, (PVOID)Msg, len, NULL, NULL);
         ZwClose(hFile);
     }
+#endif
 }
 
 static VOID
@@ -686,6 +691,103 @@ SprdBattDisableStatusNotify(
     return STATUS_SUCCESS;
 }
 
+
+/* --------------------------------------------------------------------------
+ * Persistent breadcrumbs: HKLM\...\Services\sprdbatt\Parameters
+ *   TestStage  (one-shot, cleared to 0 before use so a crash can't boot-loop)
+ *   LastStage / Progress (flushed to disk -> survive PANIC_STACK_SWITCH)
+ *   PrevStage / PrevProgress (values from the previous, crashed session)
+ * -------------------------------------------------------------------------- */
+
+static HANDLE
+SprdOpenParams(VOID)
+{
+    WCHAR buf[300];
+    UNICODE_STRING path;
+    OBJECT_ATTRIBUTES oa;
+    HANDLE h = NULL;
+    ULONG disp = 0;
+    static const WCHAR suffix[] = L"\\Parameters";
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || gRegPath.Length == 0 ||
+        gRegPath.Length + sizeof(suffix) > sizeof(buf)) {
+        return NULL;
+    }
+    RtlCopyMemory(buf, gRegPath.Buffer, gRegPath.Length);
+    RtlCopyMemory((PUCHAR)buf + gRegPath.Length, suffix, sizeof(suffix));
+    path.Buffer        = buf;
+    path.Length        = (USHORT)(gRegPath.Length + sizeof(suffix) - sizeof(WCHAR));
+    path.MaximumLength = sizeof(buf);
+    InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwCreateKey(&h, KEY_READ | KEY_WRITE, &oa, 0, NULL, REG_OPTION_NON_VOLATILE, &disp))) {
+        return NULL;
+    }
+    return h;
+}
+
+static ULONG
+SprdQueryDword(_In_ HANDLE h, _In_ PCWSTR Name, _In_ ULONG Default)
+{
+    UCHAR info[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION p = (PKEY_VALUE_PARTIAL_INFORMATION)info;
+    UNICODE_STRING val;
+    ULONG len = 0;
+
+    RtlInitUnicodeString(&val, Name);
+    if (NT_SUCCESS(ZwQueryValueKey(h, &val, KeyValuePartialInformation, info, sizeof(info), &len)) &&
+        p->Type == REG_DWORD && p->DataLength == sizeof(ULONG)) {
+        return *(PULONG)p->Data;
+    }
+    return Default;
+}
+
+static VOID
+SprdSetDword(_In_ HANDLE h, _In_ PCWSTR Name, _In_ ULONG Value)
+{
+    UNICODE_STRING val;
+    RtlInitUnicodeString(&val, Name);
+    (VOID)ZwSetValueKey(h, &val, 0, REG_DWORD, &Value, sizeof(Value));
+}
+
+static VOID
+SprdMark(_In_ ULONG Step)
+{
+    HANDLE h = SprdOpenParams();
+    if (h != NULL) {
+        SprdSetDword(h, L"Progress", Step);
+        (VOID)ZwFlushKey(h);
+        ZwClose(h);
+    }
+}
+
+static VOID
+SprdSavePrevSession(VOID)
+{
+    HANDLE h = SprdOpenParams();
+    if (h != NULL) {
+        SprdSetDword(h, L"PrevStage",    SprdQueryDword(h, L"LastStage", 0xFFFFFFFFU));
+        SprdSetDword(h, L"PrevProgress", SprdQueryDword(h, L"Progress",  0xFFFFFFFFU));
+        (VOID)ZwFlushKey(h);
+        ZwClose(h);
+    }
+}
+
+static ULONG
+SprdBeginSession(VOID)
+{
+    ULONG stage = 0;
+    HANDLE h = SprdOpenParams();
+    if (h != NULL) {
+        stage = SprdQueryDword(h, L"TestStage", 0);
+        SprdSetDword(h, L"TestStage", 0);   /* one-shot */
+        SprdSetDword(h, L"LastStage", stage);
+        SprdSetDword(h, L"Progress", 10);
+        (VOID)ZwFlushKey(h);
+        ZwClose(h);
+    }
+    return stage;
+}
+
 /* --------------------------------------------------------------------------
  * Hardware Start / Stop helpers
  * -------------------------------------------------------------------------- */
@@ -700,34 +802,41 @@ SprdBattStartDevice(
     LARGE_INTEGER dueTime;
     SPRD_BATT_SAMPLE initSample;
     NTSTATUS status;
+    ULONG stage;
 
-    SprdBattTrace("S1: StartDevice enter\r\n");
+    /*
+     * TestStage (one-shot): 0 = do nothing, 1 = +map ADI, 2 = +ADI sample,
+     * 3 = +BatteryClassInitializeDevice, 4 = +WMI register, 5 = full (+poll timer)
+     */
+    stage = SprdBeginSession();
+    if (stage == 0) { SprdMark(11); return STATUS_SUCCESS; }
+
+    SprdMark(20);
     pa.QuadPart = SPRD_ADI_PHYS_BASE;
-    DevExt->AdiBase = (PUCHAR)MmMapIoSpaceEx(
-        pa,
-        SPRD_ADI_MMIO_SIZE,
-        PAGE_READWRITE | PAGE_NOCACHE
-    );
+    DevExt->AdiBase = (PUCHAR)MmMapIoSpaceEx(pa, SPRD_ADI_MMIO_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     if (DevExt->AdiBase == NULL) {
-        SprdBattTrace("S1E: MmMapIoSpaceEx FAILED\r\n");
+        SprdMark(29);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    SprdBattTrace("S2: MmMapIoSpaceEx OK\r\n");
+    SprdMark(21);
+    if (stage == 1) return STATUS_SUCCESS;
 
-    /* Prime initial read-only battery sample (U-Boot/PMIC leaves FGU active) */
-    SprdBattDiagWrite(L"StartStage", 1);
+    SprdMark(30);
+    RtlZeroMemory(&initSample, sizeof(initSample));
     (VOID)SprdBattSampleHardware(DevExt, &initSample);
-    SprdBattTraceU32("S3: SampleValid=", initSample.Valid ? 1U : 0U);
-    SprdBattTraceU32("S3: VoltMv=", initSample.VoltageMv);
-    SprdBattTraceU32("S3: CurMa=", (ULONG)initSample.CurrentMa);
-    SprdBattTraceU32("S3: Percent=", initSample.Percent);
-    SprdBattTraceU32("S3: Vbus=", initSample.VbusPresent ? 1U : 0U);
-    SprdBattDiagWrite(L"SampleValid", initSample.Valid ? 1U : 0U);
-    SprdBattDiagWrite(L"VoltMv", initSample.VoltageMv);
-    SprdBattDiagWrite(L"CurMa", (ULONG)initSample.CurrentMa);
-    SprdBattDiagWrite(L"Percent", initSample.Percent);
-    SprdBattDiagWrite(L"Vbus", initSample.VbusPresent ? 1U : 0U);
-    SprdBattDiagWrite(L"PowerState", initSample.PowerState);
+    {
+        HANDLE h = SprdOpenParams();
+        if (h != NULL) {
+            SprdSetDword(h, L"SampleValid", initSample.Valid ? 1U : 0U);
+            SprdSetDword(h, L"VoltMv", initSample.VoltageMv);
+            SprdSetDword(h, L"CurMa", (ULONG)initSample.CurrentMa);
+            SprdSetDword(h, L"Percent", initSample.Percent);
+            SprdSetDword(h, L"Vbus", initSample.VbusPresent ? 1U : 0U);
+            ZwClose(h);
+        }
+    }
+    SprdMark(31);
+    if (stage == 2) return STATUS_SUCCESS;
 
     RtlZeroMemory(&miniInfo, sizeof(miniInfo));
     miniInfo.MajorVersion        = BATTERY_CLASS_MAJOR_VERSION;
@@ -743,42 +852,43 @@ SprdBattStartDevice(
     miniInfo.DeviceName          = NULL;
     miniInfo.Fdo                 = DevExt->Fdo;
 
-    SprdBattTrace("S4: Calling BatteryClassInitializeDevice\r\n");
+    SprdMark(40);
     KeWaitForSingleObject(&DevExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
     status = BatteryClassInitializeDevice((PBATTERY_MINIPORT_INFO)&miniInfo, &DevExt->ClassHandle);
     KeReleaseMutex(&DevExt->ClassInitLock, FALSE);
-    SprdBattTraceU32("S5: BatteryClassInitializeDevice status=", (ULONG)status);
-    SprdBattDiagWrite(L"ClassInitStatus", (ULONG)status);
+    {
+        HANDLE h = SprdOpenParams();
+        if (h != NULL) { SprdSetDword(h, L"ClassInitStatus", (ULONG)status); ZwClose(h); }
+    }
     if (!NT_SUCCESS(status)) {
+        SprdMark(49);
         MmUnmapIoSpace(DevExt->AdiBase, SPRD_ADI_MMIO_SIZE);
         DevExt->AdiBase = NULL;
         return status;
     }
-    SprdBattDiagWrite(L"StartStage", 2);
+    SprdMark(41);
+    if (stage == 3) return STATUS_SUCCESS;
 
     RtlZeroMemory(&DevExt->WmiLibContext, sizeof(DevExt->WmiLibContext));
     DevExt->WmiLibContext.GuidCount         = 0;
     DevExt->WmiLibContext.GuidList          = NULL;
     DevExt->WmiLibContext.QueryWmiRegInfo   = SprdBattQueryWmiRegInfo;
     DevExt->WmiLibContext.QueryWmiDataBlock = SprdBattQueryWmiDataBlock;
-    SprdBattTrace("S6: Calling IoWMIRegistrationControl\r\n");
+    SprdMark(50);
     if (NT_SUCCESS(IoWMIRegistrationControl(DevExt->Fdo, WMIREG_ACTION_REGISTER))) {
         DevExt->WmiRegistered = TRUE;
     }
-    SprdBattTrace("S7: StartDevice returning SUCCESS\r\n");
+    SprdMark(51);
+    if (stage == 4) return STATUS_SUCCESS;
 
+    SprdMark(60);
     InterlockedExchange(&DevExt->Stopping, 0);
     DevExt->PollWorkItem = IoAllocateWorkItem(DevExt->Fdo);
     if (DevExt->PollWorkItem != NULL) {
         dueTime.QuadPart = -(SPRD_BATT_POLL_INTERVAL_MS * 10000LL);
-        KeSetTimerEx(
-            &DevExt->PollTimer,
-            dueTime,
-            (LONG)SPRD_BATT_POLL_INTERVAL_MS,
-            &DevExt->PollDpc
-        );
+        KeSetTimerEx(&DevExt->PollTimer, dueTime, (LONG)SPRD_BATT_POLL_INTERVAL_MS, &DevExt->PollDpc);
     }
-
+    SprdMark(61);
     return STATUS_SUCCESS;
 }
 
@@ -918,9 +1028,9 @@ SprdBattPnp(
 
     switch (irpSp->MinorFunction) {
     case IRP_MN_START_DEVICE:
-        SprdBattTrace("P1: IRP_MN_START_DEVICE\r\n");
+        SprdMark(3);
         status = SprdBattForwardSync(devExt, Irp);
-        SprdBattTraceU32("P2: ForwardSync status=", (ULONG)status);
+        SprdMark(NT_SUCCESS(status) ? 4U : 9U);
         if (NT_SUCCESS(status)) {
             status = SprdBattStartDevice(devExt);
         }
@@ -1120,7 +1230,7 @@ SprdBattAddDevice(
     fdo->Flags |= DO_BUFFERED_IO | DO_POWER_PAGABLE;
     fdo->Flags &= ~DO_DEVICE_INITIALIZING;
 
-    SprdBattTrace("A2: AddDevice OK\r\n");
+    SprdMark(2);
     return STATUS_SUCCESS;
 }
 
@@ -1155,6 +1265,7 @@ DriverEntry(
     DriverObject->MajorFunction[IRP_MJ_POWER]      = SprdBattPower;
     DriverObject->MajorFunction[IRP_MJ_SYSTEM_CONTROL] = SprdBattSystemControl;
 
-    SprdBattTrace("D0: DriverEntry OK\r\n");
+    SprdSavePrevSession();
+    SprdMark(1);
     return STATUS_SUCCESS;
 }
