@@ -23,6 +23,10 @@ static const OCV_POINT gX6525OcvTable[] = {
 
 #define X6525_OCV_COUNT (sizeof(gX6525OcvTable) / sizeof(gX6525OcvTable[0]))
 
+/* Driver registry path copy (wmilib requires *RegistryPath from QueryWmiRegInfo) */
+static WCHAR           gRegPathBuf[260];
+static UNICODE_STRING  gRegPath;
+
 /* Forward declarations */
 DRIVER_INITIALIZE DriverEntry;
 DRIVER_ADD_DEVICE SprdBattAddDevice;
@@ -978,10 +982,10 @@ SprdBattQueryWmiRegInfo(
 {
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)DeviceObject->DeviceExtension;
     UNREFERENCED_PARAMETER(InstanceName);
-    UNREFERENCED_PARAMETER(RegistryPath);
     UNREFERENCED_PARAMETER(MofResourceName);
 
     *RegFlags = WMIREG_FLAG_INSTANCE_PDO;
+    *RegistryPath = &gRegPath;
     *Pdo = devExt->Pdo;
     return STATUS_SUCCESS;
 }
@@ -1000,6 +1004,10 @@ SprdBattQueryWmiDataBlock(
 {
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)DeviceObject->DeviceExtension;
     NTSTATUS status = STATUS_WMI_GUID_NOT_FOUND;
+
+    if (InstanceLengthArray == NULL) {
+        return WmiCompleteRequest(DeviceObject, Irp, STATUS_BUFFER_TOO_SMALL, 0, IO_NO_INCREMENT);
+    }
 
     if (devExt->ClassHandle != NULL) {
         status = BatteryClassQueryWmiDataBlock(
@@ -1130,7 +1138,13 @@ DriverEntry(
     _In_ PUNICODE_STRING RegistryPath
     )
 {
-    UNREFERENCED_PARAMETER(RegistryPath);
+    gRegPath.Buffer        = gRegPathBuf;
+    gRegPath.Length        = 0;
+    gRegPath.MaximumLength = sizeof(gRegPathBuf);
+    if (RegistryPath != NULL && RegistryPath->Length < sizeof(gRegPathBuf)) {
+        RtlCopyMemory(gRegPathBuf, RegistryPath->Buffer, RegistryPath->Length);
+        gRegPath.Length = RegistryPath->Length;
+    }
 
     DriverObject->DriverExtension->AddDevice       = SprdBattAddDevice;
     DriverObject->DriverUnload                     = SprdBattUnload;
