@@ -72,7 +72,7 @@ jobs:
           $incUm     = (Get-ChildItem "$sdkRoot\Include\*\um"     | Select-Object -First 1).FullName
           $libKm     = (Get-ChildItem "$wdkRoot\Lib\*\km\arm64"   | Select-Object -First 1).FullName
 
-          New-Item -ItemType Directory -Force -Path C:\drv_out\td4160hid, C:\drv_out\sprdsdhc, C:\drv_out\sprdbatt, C:\drv_out\sprdmusbnet, C:\drv_out\sprdbl, C:\drv_out\sprdpwrkey, C:\drv_out\sprdaud | Out-Null
+          New-Item -ItemType Directory -Force -Path C:\drv_out\td4160hid, C:\drv_out\sprdsdhc, C:\drv_out\sprdbatt, C:\drv_out\sprdmusbnet, C:\drv_out\sprdbl, C:\drv_out\sprdpwrkey, C:\drv_out\sprdaud, C:\drv_out\sprdmali_m1 | Out-Null
 
           # Generate Win32-compatible HDL firmware source from UEFI HdlFirmware01.c
           $fwSrc = Get-Content -Raw "Silicon\Spreadtrum\ums9230\Drivers\SprdTd4160TouchDxe\HdlFirmware01.c"
@@ -195,13 +195,28 @@ jobs:
           Remove-Item "C:\drv_out\sprdaud\*.obj" -Force
           Copy-Item "WindowsDrivers\sprdaud\sprdaud.inf" "C:\drv_out\sprdaud\sprdaud.inf" -Force
 
+          # --- 8. sprdmali_m1.sys (WDM Mali-G57 M1 Job Probe, adapted from gahingwoo/wddm-mali-g52) ---
+          Write-Host "Compiling sprdmali_m1.sys..."
+          & $cl @commonCl "/IWindowsDrivers\sprdmali_m1" "/FoC:\drv_out\sprdmali_m1\" `
+            "WindowsDrivers\sprdmali_m1\sprdmali_m1.c"
+          if ($LASTEXITCODE -ne 0) { throw "sprdmali_m1 compile failed" }
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /MACHINE:ARM64 /NODEFAULTLIB `
+            /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE `
+            /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
+            /OUT:"C:\drv_out\sprdmali_m1\sprdmali_m1.sys" `
+            "C:\drv_out\sprdmali_m1\sprdmali_m1.obj" `
+            ntoskrnl.lib hal.lib
+          if ($LASTEXITCODE -ne 0) { throw "sprdmali_m1 link failed" }
+          Remove-Item "C:\drv_out\sprdmali_m1\*.obj" -Force
+          Copy-Item "WindowsDrivers\sprdmali_m1\sprdmali_m1.inf" "C:\drv_out\sprdmali_m1\sprdmali_m1.inf" -Force
+
           # --- Generate catalogs & test-sign ---
           $inf2cat = Get-ChildItem "$wdkX64\bin" -Recurse -Filter "inf2cat.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=X6525 WoA Test" -CertStoreLocation "Cert:\CurrentUser\My" -HashAlgorithm SHA256 -NotBefore (Get-Date "2020-01-01") -NotAfter (Get-Date "2035-01-01")
           Export-Certificate -Cert $cert -FilePath "C:\drv_out\x6525-test.cer" -Force | Out-Null
 
-          foreach ($d in @("td4160hid", "sprdsdhc", "sprdbatt", "sprdmusbnet", "sprdbl", "sprdpwrkey", "sprdaud")) {
+          foreach ($d in @("td4160hid", "sprdsdhc", "sprdbatt", "sprdmusbnet", "sprdbl", "sprdpwrkey", "sprdaud", "sprdmali_m1")) {
             $dir = "C:\drv_out\$d"
             if ($inf2cat) {
               & $inf2cat.FullName "/driver:$dir" "/os:10_VB_ARM64"
@@ -361,23 +376,34 @@ jobs:
             '@echo off',
             'net session >nul 2>&1 || (powershell -NoProfile -Command "Start-Process ''%~f0'' -Verb RunAs" & exit /b)',
             'cd /d "%~dp0"',
-            'echo === Installing X6525 Drivers (Battery + DSI Backlight + Power Button + Audio Probe) ===',
+            'echo === Installing X6525 Drivers (Battery + DSI Backlight + Power Button + Audio Probe + Mali-G57 M1 Probe) ===',
             'certutil -addstore -f Root "%~dp0x6525-test.cer" >nul',
             'certutil -addstore -f TrustedPublisher "%~dp0x6525-test.cer" >nul',
             'pnputil /add-driver "%~dp0sprdbatt\sprdbatt.inf" /install',
             'pnputil /add-driver "%~dp0sprdbl\sprdbl.inf" /install',
             'pnputil /add-driver "%~dp0sprdpwrkey\sprdpwrkey.inf" /install',
             'pnputil /add-driver "%~dp0sprdaud\sprdaud.inf" /install',
-            'echo.',
-            'echo === Device Status ===',
+            'pnputil /add-driver "%~dp0sprdmali_m1\sprdmali_m1.inf" /install',
+            'set "LOG=%~dp0test_results.txt"',
+            '(echo === Device Status ===',
             'pnputil /enum-devices /instanceid "ACPI\SPRD2730\0"',
             'pnputil /enum-devices /instanceid "ACPI\SPRD0A01\0"',
             'pnputil /enum-devices /instanceid "ACPI\SPRD0A02\0"',
             'pnputil /enum-devices /instanceid "ACPI\SPRD0A03\0"',
-            'echo === AGDSP / Backlight / PwrKey Logs ===',
-            'reg query HKLM\SOFTWARE\SprdAud',
+            'pnputil /enum-devices /instanceid "ACPI\SPRD9091\0"',
+            'echo === SprdBatt ===',
+            'reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdbatt\Diag',
+            'echo === SprdBl ===',
             'reg query HKLM\SOFTWARE\SprdBl',
+            'echo === SprdPwrKey ===',
             'reg query HKLM\SOFTWARE\SprdPwrKey',
+            'echo === SprdAud ===',
+            'reg query HKLM\SOFTWARE\SprdAud',
+            'echo === SprdMaliM1 ===',
+            'reg query HKLM\SOFTWARE\SprdMaliM1) > "%LOG%" 2>&1',
+            'type "%LOG%"',
+            'echo.',
+            'echo Saved full log to %LOG%',
             'pause'
           )
           Set-Content -Path "C:\drv_out\install_all_drivers.cmd" -Value ($allDrvCmd -join "`r`n") -Encoding ASCII
@@ -428,6 +454,7 @@ jobs:
             C:\drv_out\sprdbl\*
             C:\drv_out\sprdpwrkey\*
             C:\drv_out\sprdaud\*
+            C:\drv_out\sprdmali_m1\*
             C:\drv_out\x6525-test.cer
             C:\drv_out\install_all_drivers.cmd
             C:\drv_out\1_setup_smp_bcd.cmd

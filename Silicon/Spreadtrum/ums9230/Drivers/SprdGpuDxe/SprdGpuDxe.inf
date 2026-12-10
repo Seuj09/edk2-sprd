@@ -1,0 +1,22 @@
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = SprdGpuDxe
+  FILE_GUID                      = 7a4c9091-3e21-4d88-9b7a-23100000e525
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = SprdGpuEntryPoint
+
+[Sources]
+  SprdGpuDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiDriverEntryPoint
+  DebugLib
+  IoLib
+  TimerLib
+
+[Depex]
+  TRUE

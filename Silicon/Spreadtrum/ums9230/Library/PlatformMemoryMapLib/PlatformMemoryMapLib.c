@@ -24,6 +24,8 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"AP_I2C5_6",               0x20210000,   0x00020000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"AP_AHB",                  0x20400000,   0x00010000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"APMA_DMA",                0x20410000,   0x00004000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+    {"GPU_APB",                 0x23000000,   0x00020000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+    {"GPU",                     0x23100000,   0x00100000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"DPU",                     0x31000000,   0x00010000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"DSI",                     0x31100000,   0x00001000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"AGMA_DMA",                0x56580000,   0x00004000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},

@@ -1,0 +1,52 @@
+;
+; sprdmali_m1.inf - Milestone M1 bring-up probe for UMS9230 Arm Mali-G57 (0x9091).
+; Binds ACPI\SPRD9091 (GPU0 in UMS9230 DSDT).
+; Adapted from gahingwoo/wddm-mali-g52 (drivers/m1probe/m1probe.inf).
+;
+; SPDX-License-Identifier: GPL-2.0
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider    = %ProviderName%
+DriverVer   = 01/01/2026,1.0.0.0
+CatalogFile = sprdmali_m1.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+sprdmali_m1.sys = 1
+
+[Manufacturer]
+%ProviderName% = Standard,NTarm64
+
+[Standard.NTarm64]
+%DeviceDesc% = MaliM1_Inst,ACPI\SPRD9091
+
+[MaliM1_Inst.NT]
+CopyFiles = MaliM1_Files
+
+[MaliM1_Files]
+sprdmali_m1.sys
+
+[MaliM1_Inst.NT.Services]
+AddService = SprdMaliM1,0x00000002,MaliM1_Service
+
+[MaliM1_Service]
+DisplayName   = %DeviceDesc%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\sprdmali_m1.sys
+
+[Strings]
+ProviderName = "edk2-sprd / wddm-mali-g52"
+DiskName     = "UMS9230 Mali-G57 M1 Probe"
+DeviceDesc   = "Arm Mali-G57 M1 Bring-Up Probe (UMS9230)"
