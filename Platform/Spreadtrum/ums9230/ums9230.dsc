@@ -50,6 +50,10 @@
   gSprdTokenSpaceGuid.PcdSprdUsbOtgEnable|FALSE
 
 [LibraryClasses.common]
+  # Reset/shutdown through the SC2730 PMIC. The Unisoc SML firmware does not implement
+  # PSCI SYSTEM_RESET/SYSTEM_OFF, so the generic PSCI lib leaves a black screen.
+  ResetSystemLib|Silicon/Spreadtrum/ums9230/Library/SprdPmicResetSystemLib/SprdPmicResetSystemLib.inf
+
   AslUpdateLib|Silicon/Spreadtrum/SprdPkg/Library/DxeAslUpdateLib/DxeAslUpdateLib.inf
 
   PlatformMemoryMapLib|Silicon/Spreadtrum/ums9230/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf
