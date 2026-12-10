@@ -6,7 +6,7 @@
 ![GitHub Release](https://img.shields.io/github/v/release/hxzbaka/edk2-sprd?include_prereleases)
 
 > [!WARNING]
-> Due to power management limitations, Windows currently only can run on a single core. Please set `numproc 1` in BCD.
+> On the Infinix Smart 8 (X6525) Windows runs on all 8 cores and the full 4 GB with the `HalpAllocateLowStub` patch in KernelErrataPatcher. Run `default_8cores.cmd` (from the drivers artifact, or `go.cmd`) once to make the `8 Cores 4GB` BCD entry the default; a `1 Core Safe` entry (`numproc 1`) stays in the boot menu as fallback. Other devices without that patch: set `numproc 1` in BCD.
 
 ## Description
 

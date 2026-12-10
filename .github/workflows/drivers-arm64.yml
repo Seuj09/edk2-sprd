@@ -250,35 +250,8 @@ jobs:
             'Write-Host "=== [1/4] Trusting X6525 Test Certificate ==="',
             'certutil -addstore -f Root (Join-Path $dir "x6525-test.cer")',
             'certutil -addstore -f TrustedPublisher (Join-Path $dir "x6525-test.cer")',
-            'Write-Host "=== [2/4] Configuring SMP Legacy Boot Menu (1 / 6 / 8 Cores) ==="',
-            'bcdedit /set "{bootmgr}" displaybootmenu yes',
-            'bcdedit /set "{bootmgr}" timeout 15',
-            'bcdedit /set "{current}" bootmenupolicy Legacy',
-            'bcdedit /set "{current}" description "Windows 11 - 1 Core Safe"',
-            '$existing = (bcdedit /enum) -join "`n"',
-            'if ($existing -notmatch "8 Cores") {',
-            '  $o8 = (bcdedit /copy "{current}" /d "Windows 11 - 8 Cores SMP") -join " "',
-            '  if ($o8 -match "\{[0-9a-fA-F-]+\}") {',
-            '    $g8 = $Matches[0]',
-            '    bcdedit /set $g8 numproc 8',
-            '    bcdedit /set $g8 bootmenupolicy Legacy',
-            '    bcdedit /set $g8 testsigning on',
-            '    bcdedit /set $g8 nointegritychecks on',
-            '    bcdedit /displayorder $g8 /addlast',
-            '  }',
-            '}',
-            'if ($existing -notmatch "6 Cores") {',
-            '  $o6 = (bcdedit /copy "{current}" /d "Windows 11 - 6 Cores A55") -join " "',
-            '  if ($o6 -match "\{[0-9a-fA-F-]+\}") {',
-            '    $g6 = $Matches[0]',
-            '    bcdedit /set $g6 numproc 6',
-            '    bcdedit /set $g6 bootmenupolicy Legacy',
-            '    bcdedit /set $g6 testsigning on',
-            '    bcdedit /set $g6 nointegritychecks on',
-            '    bcdedit /displayorder $g6 /addlast',
-            '  }',
-            '}',
-            'bcdedit /enum "{bootmgr}"',
+            'Write-Host "=== [2/4] Boot entries: 8 Cores 4GB default, 1 Core Safe fallback ==="',
+            '& (Join-Path $dir "default_8cores.ps1")',
             'Write-Host "=== [3/4] Replacing old sprdmusbnet & installing Dual-Config USB Ethernet (RNDIS + CDC-ECM eth0) ==="',
             '$drvList = (pnputil /enum-drivers) -join "`n"',
             'foreach ($blk in ($drvList -split "(?m)^\s*$")) {',
@@ -294,7 +267,7 @@ jobs:
             'reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdmusbnet\Diag',
             'ipconfig /all',
             'Stop-Transcript',
-            'Write-Host "DONE! Reboot now to test 8 Cores / 6 Cores + USB Ethernet tethering!"',
+            'Write-Host "DONE! Reboot now: 8 Cores 4GB is the default boot entry (pick 1 Core Safe in the boot menu if it misbehaves)."',
             'Write-Host "To test Battery with live crash trace later, run: C:\X6525_Drivers\batt.cmd"',
             'Read-Host "Press Enter to close"'
           )
@@ -305,6 +278,14 @@ jobs:
             "powershell -NoProfile -ExecutionPolicy Bypass -Command ""Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File ""%~dp0go.ps1""' -Verb RunAs"""
           )
           Set-Content -Path "C:\drv_out\go.cmd" -Value ($goCmd -join "`r`n") -Encoding ASCII
+
+          # --- 8 cores + full 4 GB as the default boot entry (1 Core Safe stays in the menu) ---
+          Copy-Item "tools\windows\default_8cores.ps1" "C:\drv_out\default_8cores.ps1" -Force
+          $def8Cmd = @(
+            "@echo off",
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command ""Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File ""%~dp0default_8cores.ps1"" -Pause' -Verb RunAs"""
+          )
+          Set-Content -Path "C:\drv_out\default_8cores.cmd" -Value ($def8Cmd -join "`r`n") -Encoding ASCII
 
           $battCmd = @(
             '@echo off',
@@ -397,6 +378,8 @@ jobs:
             C:\drv_out\4_check_status.cmd
             C:\drv_out\go.cmd
             C:\drv_out\go.ps1
+            C:\drv_out\default_8cores.cmd
+            C:\drv_out\default_8cores.ps1
             C:\drv_out\batt.cmd
             C:\drv_out\batt_status.cmd
             C:\drv_out\boot_smp.ps1
