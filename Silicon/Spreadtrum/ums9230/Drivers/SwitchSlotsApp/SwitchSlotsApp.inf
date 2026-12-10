@@ -1,0 +1,27 @@
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = SwitchSlotsApp
+  FILE_GUID                      = D5BC0FB1-A833-4607-B7B6-5EF9D10BEEB7
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = SwitchSlotsMain
+
+[Sources]
+  SwitchSlotsApp.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiLib
+  UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  BaseLib
+  DebugLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiPartitionInfoProtocolGuid

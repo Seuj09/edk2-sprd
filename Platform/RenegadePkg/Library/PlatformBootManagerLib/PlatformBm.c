@@ -686,13 +686,11 @@ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
       &gLinuxSimpleMassStorageGuid, L"USB Attached SCSI (UAS) Storage", LOAD_OPTION_ACTIVE);
 #endif
 
-#ifdef AB_SLOTS_SUPPORT
   //
-  // Register Switch Slots App
+  // Register Switch Slots App (A/B slot switch via misc BCAB)
   //
   PlatformRegisterFvBootOption(
       &gSwitchSlotsAppFileGuid, L"Reboot to other slot", LOAD_OPTION_ACTIVE);
-#endif
 
   PlatformSetup();
 }
