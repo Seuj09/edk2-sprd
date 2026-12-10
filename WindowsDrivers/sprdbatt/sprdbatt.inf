@@ -8,7 +8,7 @@ Signature   = "$WINDOWS NT$"
 Class       = Battery
 ClassGuid   = {72631E54-78A4-11D0-BCF7-00AA00B7B32A}
 Provider    = %ProviderName%
-DriverVer   = 01/01/2022,1.0.0.4
+DriverVer   = 01/01/2022,1.0.0.5
 CatalogFile = sprdbatt.cat
 PnpLockdown = 1
 

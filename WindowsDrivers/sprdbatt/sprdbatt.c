@@ -26,6 +26,11 @@ static const OCV_POINT gX6525OcvTable[] = {
 /* Driver registry path copy (wmilib requires *RegistryPath from QueryWmiRegInfo) */
 static WCHAR           gRegPathBuf[260];
 static UNICODE_STRING  gRegPath;
+static WCHAR           gParamsPathBuf[300];
+static UNICODE_STRING  gParamsPath;
+static volatile LONG   gDevCtlDepth = 0;
+static volatile LONG   gSysCtlDepth = 0;
+static volatile LONG   gCbTraceCnt  = 0;
 
 /* Forward declarations */
 DRIVER_INITIALIZE DriverEntry;
@@ -49,6 +54,8 @@ static KDEFERRED_ROUTINE  SprdBattPollDpc;
 static IO_WORKITEM_ROUTINE SprdBattPollWorker;
 static WMI_QUERY_REGINFO_CALLBACK   SprdBattQueryWmiRegInfo;
 static WMI_QUERY_DATABLOCK_CALLBACK SprdBattQueryWmiDataBlock;
+static VOID SprdMark(_In_ ULONG Step);
+static VOID SprdMarkVal(_In_ ULONG Step, _In_ PCWSTR Name, _In_ ULONG Val);
 
 /* --------------------------------------------------------------------------
  * Write-through file logger -> C:\X6525_Drivers\batt_trace.txt
@@ -445,7 +452,7 @@ SprdBattQueryTag(
     )
 {
     UNREFERENCED_PARAMETER(Context);
-    SprdBattTrace("CB: QueryTag\r\n");
+    if (InterlockedIncrement(&gCbTraceCnt) <= 24) SprdMark(130);
     *BatteryTag = SPRD_BATT_TAG;
     return STATUS_SUCCESS;
 }
@@ -488,11 +495,7 @@ SprdBattQueryInformation(
 
     UNREFERENCED_PARAMETER(AtRate);
 
-    static ULONG qiCnt = 0;
-    if (qiCnt < 8) {
-        qiCnt++;
-        SprdBattTraceU32("CB: QueryInfo Level=", (ULONG)Level);
-    }
+    if (InterlockedIncrement(&gCbTraceCnt) <= 24) SprdMarkVal(140, L"LastInfoLevel", (ULONG)Level);
     *ReturnedLength = 0;
     static ULONG qsCnt = 0;
     if (qsCnt < 4) {
@@ -595,11 +598,7 @@ SprdBattSetInformation(
     UNREFERENCED_PARAMETER(Context);
     UNREFERENCED_PARAMETER(Buffer);
 
-    static ULONG qsCnt = 0;
-    if (qsCnt < 4) {
-        qsCnt++;
-        SprdBattTrace("CB: QueryStatus\r\n");
-    }
+    if (InterlockedIncrement(&gCbTraceCnt) <= 24) SprdMarkVal(170, L"LastSetInfoLevel", (ULONG)Level);
     if (BatteryTag != SPRD_BATT_TAG) {
         return STATUS_NO_SUCH_DEVICE;
     }
@@ -621,11 +620,7 @@ SprdBattQueryStatus(
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)Context;
     SPRD_BATT_SAMPLE sample;
 
-    static ULONG qsCnt = 0;
-    if (qsCnt < 4) {
-        qsCnt++;
-        SprdBattTrace("CB: QueryStatus\r\n");
-    }
+    if (InterlockedIncrement(&gCbTraceCnt) <= 24) SprdMark(150);
     if (BatteryTag != SPRD_BATT_TAG) {
         return STATUS_NO_SUCH_DEVICE;
     }
@@ -660,11 +655,7 @@ SprdBattSetStatusNotify(
 {
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)Context;
 
-    static ULONG qsCnt = 0;
-    if (qsCnt < 4) {
-        qsCnt++;
-        SprdBattTrace("CB: QueryStatus\r\n");
-    }
+    if (InterlockedIncrement(&gCbTraceCnt) <= 24) SprdMark(160);
     if (BatteryTag != SPRD_BATT_TAG) {
         return STATUS_NO_SUCH_DEVICE;
     }
@@ -702,23 +693,14 @@ SprdBattDisableStatusNotify(
 static HANDLE
 SprdOpenParams(VOID)
 {
-    WCHAR buf[300];
-    UNICODE_STRING path;
     OBJECT_ATTRIBUTES oa;
     HANDLE h = NULL;
     ULONG disp = 0;
-    static const WCHAR suffix[] = L"\\Parameters";
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL || gRegPath.Length == 0 ||
-        gRegPath.Length + sizeof(suffix) > sizeof(buf)) {
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || gParamsPath.Length == 0) {
         return NULL;
     }
-    RtlCopyMemory(buf, gRegPath.Buffer, gRegPath.Length);
-    RtlCopyMemory((PUCHAR)buf + gRegPath.Length, suffix, sizeof(suffix));
-    path.Buffer        = buf;
-    path.Length        = (USHORT)(gRegPath.Length + sizeof(suffix) - sizeof(WCHAR));
-    path.MaximumLength = sizeof(buf);
-    InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    InitializeObjectAttributes(&oa, &gParamsPath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
     if (!NT_SUCCESS(ZwCreateKey(&h, KEY_READ | KEY_WRITE, &oa, 0, NULL, REG_OPTION_NON_VOLATILE, &disp))) {
         return NULL;
     }
@@ -761,6 +743,18 @@ SprdMark(_In_ ULONG Step)
 }
 
 static VOID
+SprdMarkVal(_In_ ULONG Step, _In_ PCWSTR Name, _In_ ULONG Val)
+{
+    HANDLE h = SprdOpenParams();
+    if (h != NULL) {
+        SprdSetDword(h, L"Progress", Step);
+        SprdSetDword(h, Name, Val);
+        (VOID)ZwFlushKey(h);
+        ZwClose(h);
+    }
+}
+
+static VOID
 SprdSavePrevSession(VOID)
 {
     HANDLE h = SprdOpenParams();
@@ -779,6 +773,7 @@ SprdBeginSession(VOID)
     HANDLE h = SprdOpenParams();
     if (h != NULL) {
         stage = SprdQueryDword(h, L"TestStage", 0);
+        InterlockedExchange(&gCbTraceCnt, 0);
         SprdSetDword(h, L"TestStage", 0);   /* one-shot */
         SprdSetDword(h, L"LastStage", stage);
         SprdSetDword(h, L"Progress", 10);
@@ -978,7 +973,11 @@ SprdBattCreateClose(
     _In_ PIRP Irp
     )
 {
+    PIO_STACK_LOCATION irpSp = IoGetCurrentIrpStackLocation(Irp);
     UNREFERENCED_PARAMETER(DeviceObject);
+    if (InterlockedIncrement(&gCbTraceCnt) <= 24) {
+        SprdMarkVal(100, L"LastCreateClose", (ULONG)irpSp->MajorFunction);
+    }
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -992,21 +991,33 @@ SprdBattDeviceControl(
     )
 {
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)DeviceObject->DeviceExtension;
+    PIO_STACK_LOCATION irpSp = IoGetCurrentIrpStackLocation(Irp);
+    ULONG ioctl = irpSp->Parameters.DeviceIoControl.IoControlCode;
     NTSTATUS status = STATUS_NOT_SUPPORTED;
+    LONG depth = InterlockedIncrement(&gDevCtlDepth);
 
-    static ULONG ioCnt = 0;
-    if (ioCnt < 6) {
-        ioCnt++;
-        SprdBattTrace("IRP: DeviceControl enter\r\n");
+    if (depth > 4) {
+        SprdMarkVal(119, L"RecurseIoctl", ioctl);
+        InterlockedDecrement(&gDevCtlDepth);
+        Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+
+    if (InterlockedIncrement(&gCbTraceCnt) <= 24) {
+        SprdMarkVal(110, L"LastIoctl", ioctl);
     }
     KeWaitForSingleObject(&devExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
     if (devExt->ClassHandle != NULL) {
         status = BatteryClassIoctl(devExt->ClassHandle, Irp);
     }
     KeReleaseMutex(&devExt->ClassInitLock, FALSE);
-    if (ioCnt <= 6) {
-        SprdBattTraceU32("IRP: BatteryClassIoctl status=", (ULONG)status);
+    if (InterlockedIncrement(&gCbTraceCnt) <= 24) {
+        SprdMarkVal(111, L"LastIoctlStatus", (ULONG)status);
     }
+
+    InterlockedDecrement(&gDevCtlDepth);
 
     if (status == STATUS_NOT_SUPPORTED) {
         IoSkipCurrentIrpStackLocation(Irp);
@@ -1150,13 +1161,19 @@ SprdBattSystemControl(
     SYSCTL_IRP_DISPOSITION disposition = IrpForward;
     NTSTATUS status = STATUS_NOT_IMPLEMENTED;
 
-    static ULONG wmiCnt = 0;
-    if (wmiCnt < 4) {
-        wmiCnt++;
-        SprdBattTrace("IRP: SystemControl enter\r\n");
+    PIO_STACK_LOCATION irpSp = IoGetCurrentIrpStackLocation(Irp);
+    LONG depth = InterlockedIncrement(&gSysCtlDepth);
+    if (depth > 4) {
+        SprdMarkVal(129, L"RecurseWmiMinor", (ULONG)irpSp->MinorFunction);
+        InterlockedDecrement(&gSysCtlDepth);
+        IoSkipCurrentIrpStackLocation(Irp);
+        return IoCallDriver(devExt->LowerDevice, Irp);
+    }
+    if (InterlockedIncrement(&gCbTraceCnt) <= 24) {
+        SprdMarkVal(120, L"LastWmiMinor", (ULONG)irpSp->MinorFunction);
     }
     KeWaitForSingleObject(&devExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
-    if (devExt->ClassHandle != NULL) {
+    if (devExt->ClassHandle != NULL && devExt->WmiLibContext.QueryWmiRegInfo != NULL) {
         status = BatteryClassSystemControl(
             devExt->ClassHandle,
             &devExt->WmiLibContext,
@@ -1166,9 +1183,10 @@ SprdBattSystemControl(
         );
     }
     KeReleaseMutex(&devExt->ClassInitLock, FALSE);
-    if (wmiCnt <= 4) {
-        SprdBattTraceU32("IRP: SystemControl disp=", (ULONG)disposition);
+    if (InterlockedIncrement(&gCbTraceCnt) <= 24) {
+        SprdMarkVal(121, L"LastWmiDisp", (ULONG)disposition);
     }
+    InterlockedDecrement(&gSysCtlDepth);
 
     switch (disposition) {
     case IrpProcessed:
@@ -1251,9 +1269,18 @@ DriverEntry(
     gRegPath.Buffer        = gRegPathBuf;
     gRegPath.Length        = 0;
     gRegPath.MaximumLength = sizeof(gRegPathBuf);
+    gParamsPath.Buffer        = gParamsPathBuf;
+    gParamsPath.Length        = 0;
+    gParamsPath.MaximumLength = sizeof(gParamsPathBuf);
     if (RegistryPath != NULL && RegistryPath->Length < sizeof(gRegPathBuf)) {
+        static const WCHAR suffix[] = L"\\Parameters";
         RtlCopyMemory(gRegPathBuf, RegistryPath->Buffer, RegistryPath->Length);
         gRegPath.Length = RegistryPath->Length;
+        if (RegistryPath->Length + sizeof(suffix) <= sizeof(gParamsPathBuf)) {
+            RtlCopyMemory(gParamsPathBuf, RegistryPath->Buffer, RegistryPath->Length);
+            RtlCopyMemory((PUCHAR)gParamsPathBuf + RegistryPath->Length, suffix, sizeof(suffix));
+            gParamsPath.Length = (USHORT)(RegistryPath->Length + sizeof(suffix) - sizeof(WCHAR));
+        }
     }
 
     DriverObject->DriverExtension->AddDevice       = SprdBattAddDevice;
