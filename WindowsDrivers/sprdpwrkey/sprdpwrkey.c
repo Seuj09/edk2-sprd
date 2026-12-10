@@ -28,7 +28,8 @@
 #define DSI_WDATA_FIFO_EMPTY    (1UL << 3)
 #define DSI_CMD_FIFO_EMPTY      (1UL << 5)
 #define BL_MAX_LEVEL            4095UL
-#define PRESS_LOCKOUT           (2LL * 10000000LL)  /* 2 s debounce lockout */
+#define BL_DEFAULT_LEVEL        0x0A5AUL  /* X6525 DTB default-brightness */
+#define PRESS_LOCKOUT           (500LL * 10000LL)   /* 500 ms debounce lockout */
 
 static const UCHAR g_ReportDesc[] = {
     0x05, 0x01, 0x09, 0x80, 0xA1, 0x01, 0x85, 0x01,
@@ -89,9 +90,21 @@ static BOOLEAN AdiRead(PDEV_CTX C, ULONG Reg, PULONG Out)
     return FALSE;
 }
 
+static ULONG QueryRegDword(PCWSTR Name, ULONG DefaultVal)
+{
+    ULONG Val = DefaultVal;
+    RTL_QUERY_REGISTRY_TABLE Q[2];
+    RtlZeroMemory(Q, sizeof(Q));
+    Q[0].Flags = RTL_QUERY_REGISTRY_DIRECT;
+    Q[0].Name = (PWSTR)Name;
+    Q[0].EntryContext = &Val;
+    (VOID)RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, LOG_KEY, Q, NULL, NULL);
+    return Val;
+}
+
 static VOID DsiSetLevel(PDEV_CTX C, ULONG Level)
 {
-    ULONG I, Payload;
+    ULONG I, Fmt, Payload, Hdr;
     if (C->Dsi == NULL) return;
     if (Level > BL_MAX_LEVEL) Level = BL_MAX_LEVEL;
     for (I = 0; I < 2000; I++) {
@@ -102,12 +115,27 @@ static VOID DsiSetLevel(PDEV_CTX C, ULONG Level)
         }
         KeStallExecutionProcessor(1);
     }
-    if (I >= 2000) return;
-    Payload = 0x51UL | (((Level >> 8) & 0x0FUL) << 8) | ((Level & 0xFFUL) << 16);
-    WRITE_REGISTER_ULONG((PULONG)(C->Dsi + DSI_GEN_PLD_DATA), Payload);
+    if (I >= 2000) {
+        LogVal(L"DsiTimeout", 1);
+        return;
+    }
+    Fmt = QueryRegDword(L"DsiFormat", 0);
+    if (Fmt == 2) {
+        Hdr = 0x15UL | (0x51UL << 8) | (((Level >> 4) & 0xFFUL) << 16);
+        WRITE_REGISTER_ULONG((PULONG)(C->Dsi + DSI_GEN_HDR), Hdr);
+    } else if (Fmt == 1) {
+        Payload = 0x51UL | (((Level >> 4) & 0xFFUL) << 8) | ((Level & 0x0FUL) << 16);
+        WRITE_REGISTER_ULONG((PULONG)(C->Dsi + DSI_GEN_PLD_DATA), Payload);
+        KeMemoryBarrier();
+        WRITE_REGISTER_ULONG((PULONG)(C->Dsi + DSI_GEN_HDR), 0x00000339UL);
+    } else {
+        Payload = 0x51UL | (((Level >> 8) & 0x0FUL) << 8) | ((Level & 0xFFUL) << 16);
+        WRITE_REGISTER_ULONG((PULONG)(C->Dsi + DSI_GEN_PLD_DATA), Payload);
+        KeMemoryBarrier();
+        WRITE_REGISTER_ULONG((PULONG)(C->Dsi + DSI_GEN_HDR), 0x00000339UL);
+    }
     KeMemoryBarrier();
-    WRITE_REGISTER_ULONG((PULONG)(C->Dsi + DSI_GEN_HDR), 0x00000339UL);
-    KeMemoryBarrier();
+    LogVal(L"LastLevel", Level);
 }
 
 /* ---------- cancel-safe read queue ---------- */
@@ -188,7 +216,7 @@ static VOID BacklightToggle(PDEV_CTX C)
         DsiSetLevel(C, 0);
         C->BlOff = TRUE;
     } else {
-        DsiSetLevel(C, C->SavedLevel != 0 ? C->SavedLevel : 2400UL);
+        DsiSetLevel(C, C->SavedLevel != 0 ? C->SavedLevel : BL_DEFAULT_LEVEL);
         C->BlOff = FALSE;
     }
     LogVal(L"BacklightOff", C->BlOff ? 1 : 0);
@@ -249,7 +277,15 @@ static VOID WorkerThread(PVOID Ctx)
                     BacklightToggle(C);
                 }
             }
-            if (!Ignore) Deliver(C, Now ? 1 : 0);
+            /*
+             * Do NOT send HID System Power Down (0x81) by default: with
+             * BasicDisplay.sys and no ACPI S3/S0ix resume firmware, Windows's
+             * default Sleep action leaves the screen permanently black.
+             * Opt in via HKLM\SOFTWARE\SprdPwrKey\SendHidPower = 1 if desired.
+             */
+            if (!Ignore && QueryRegDword(L"SendHidPower", 0) != 0) {
+                Deliver(C, Now ? 1 : 0);
+            }
         }
         Cand = Now;
     }
@@ -313,7 +349,7 @@ static NTSTATUS KeyPnp(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 P.QuadPart = (LONGLONG)DSI_PA;
                 C->Dsi = (PUCHAR)MmMapIoSpaceEx(P, DSI_MAP_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
                 C->Brightness = 0xFFFFFFFF;
-                C->SavedLevel = 2400UL;
+                C->SavedLevel = BL_DEFAULT_LEVEL;
                 KeResetEvent(&C->Stop);
                 S = PsCreateSystemThread(&Th, THREAD_ALL_ACCESS, NULL, NULL, NULL, WorkerThread, C);
                 if (NT_SUCCESS(S)) {
@@ -337,7 +373,7 @@ static NTSTATUS KeyPnp(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     case IRP_MN_REMOVE_DEVICE:
         StopWorker(C);
         if (C->Dsi != NULL) {
-            if (C->BlOff) DsiSetLevel(C, C->SavedLevel != 0 ? C->SavedLevel : 2400UL);
+            if (C->BlOff) DsiSetLevel(C, C->SavedLevel != 0 ? C->SavedLevel : BL_DEFAULT_LEVEL);
             MmUnmapIoSpace(C->Dsi, DSI_MAP_SIZE);
             C->Dsi = NULL;
         }
