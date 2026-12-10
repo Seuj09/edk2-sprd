@@ -452,7 +452,7 @@ SprdBattQueryTag(
     )
 {
     UNREFERENCED_PARAMETER(Context);
-    if (InterlockedIncrement(&gCbTraceCnt) <= 24) SprdMark(130);
+    if (InterlockedIncrement(&gCbTraceCnt) <= 120) SprdMark(130);
     *BatteryTag = SPRD_BATT_TAG;
     return STATUS_SUCCESS;
 }
@@ -473,7 +473,7 @@ SprdBattCopyWideString(
     }
     bytes = (len + 1) * sizeof(WCHAR);
     *ReturnedLength = bytes;
-    if (BufferLength < bytes) {
+    if (Buffer == NULL || BufferLength < bytes) {
         return STATUS_BUFFER_TOO_SMALL;
     }
     RtlCopyMemory(Buffer, Src, bytes);
@@ -495,7 +495,7 @@ SprdBattQueryInformation(
 
     UNREFERENCED_PARAMETER(AtRate);
 
-    if (InterlockedIncrement(&gCbTraceCnt) <= 24) SprdMarkVal(140, L"LastInfoLevel", (ULONG)Level);
+    if (InterlockedIncrement(&gCbTraceCnt) <= 120) SprdMarkVal(140, L"LastInfoLevel", (ULONG)Level);
     *ReturnedLength = 0;
     static ULONG qsCnt = 0;
     if (qsCnt < 4) {
@@ -598,7 +598,7 @@ SprdBattSetInformation(
     UNREFERENCED_PARAMETER(Context);
     UNREFERENCED_PARAMETER(Buffer);
 
-    if (InterlockedIncrement(&gCbTraceCnt) <= 24) SprdMarkVal(170, L"LastSetInfoLevel", (ULONG)Level);
+    if (InterlockedIncrement(&gCbTraceCnt) <= 120) SprdMarkVal(170, L"LastSetInfoLevel", (ULONG)Level);
     if (BatteryTag != SPRD_BATT_TAG) {
         return STATUS_NO_SUCH_DEVICE;
     }
@@ -620,7 +620,7 @@ SprdBattQueryStatus(
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)Context;
     SPRD_BATT_SAMPLE sample;
 
-    if (InterlockedIncrement(&gCbTraceCnt) <= 24) SprdMark(150);
+    if (InterlockedIncrement(&gCbTraceCnt) <= 120) SprdMark(150);
     if (BatteryTag != SPRD_BATT_TAG) {
         return STATUS_NO_SUCH_DEVICE;
     }
@@ -655,7 +655,7 @@ SprdBattSetStatusNotify(
 {
     PSPRD_BATT_EXT devExt = (PSPRD_BATT_EXT)Context;
 
-    if (InterlockedIncrement(&gCbTraceCnt) <= 24) SprdMark(160);
+    if (InterlockedIncrement(&gCbTraceCnt) <= 120) SprdMark(160);
     if (BatteryTag != SPRD_BATT_TAG) {
         return STATUS_NO_SUCH_DEVICE;
     }
@@ -975,7 +975,7 @@ SprdBattCreateClose(
 {
     PIO_STACK_LOCATION irpSp = IoGetCurrentIrpStackLocation(Irp);
     UNREFERENCED_PARAMETER(DeviceObject);
-    if (InterlockedIncrement(&gCbTraceCnt) <= 24) {
+    if (InterlockedIncrement(&gCbTraceCnt) <= 120) {
         SprdMarkVal(100, L"LastCreateClose", (ULONG)irpSp->MajorFunction);
     }
     Irp->IoStatus.Status = STATUS_SUCCESS;
@@ -1005,7 +1005,7 @@ SprdBattDeviceControl(
         return STATUS_INVALID_DEVICE_REQUEST;
     }
 
-    if (InterlockedIncrement(&gCbTraceCnt) <= 24) {
+    if (InterlockedIncrement(&gCbTraceCnt) <= 120) {
         SprdMarkVal(110, L"LastIoctl", ioctl);
     }
     KeWaitForSingleObject(&devExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
@@ -1013,15 +1013,18 @@ SprdBattDeviceControl(
         status = BatteryClassIoctl(devExt->ClassHandle, Irp);
     }
     KeReleaseMutex(&devExt->ClassInitLock, FALSE);
-    if (InterlockedIncrement(&gCbTraceCnt) <= 24) {
+    if (InterlockedIncrement(&gCbTraceCnt) <= 120) {
         SprdMarkVal(111, L"LastIoctlStatus", (ULONG)status);
+        SprdMarkVal(112, L"LastDoneIoctl", ioctl);
     }
 
     InterlockedDecrement(&gDevCtlDepth);
 
     if (status == STATUS_NOT_SUPPORTED) {
-        IoSkipCurrentIrpStackLocation(Irp);
-        return IoCallDriver(devExt->LowerDevice, Irp);
+        Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_DEVICE_REQUEST;
     }
 
     return status;
@@ -1169,7 +1172,7 @@ SprdBattSystemControl(
         IoSkipCurrentIrpStackLocation(Irp);
         return IoCallDriver(devExt->LowerDevice, Irp);
     }
-    if (InterlockedIncrement(&gCbTraceCnt) <= 24) {
+    if (InterlockedIncrement(&gCbTraceCnt) <= 120) {
         SprdMarkVal(120, L"LastWmiMinor", (ULONG)irpSp->MinorFunction);
     }
     KeWaitForSingleObject(&devExt->ClassInitLock, Executive, KernelMode, FALSE, NULL);
@@ -1183,7 +1186,7 @@ SprdBattSystemControl(
         );
     }
     KeReleaseMutex(&devExt->ClassInitLock, FALSE);
-    if (InterlockedIncrement(&gCbTraceCnt) <= 24) {
+    if (InterlockedIncrement(&gCbTraceCnt) <= 120) {
         SprdMarkVal(121, L"LastWmiDisp", (ULONG)disposition);
     }
     InterlockedDecrement(&gSysCtlDepth);
@@ -1287,6 +1290,7 @@ DriverEntry(
     DriverObject->DriverUnload                     = SprdBattUnload;
     DriverObject->MajorFunction[IRP_MJ_CREATE]     = SprdBattCreateClose;
     DriverObject->MajorFunction[IRP_MJ_CLOSE]      = SprdBattCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_CLEANUP]    = SprdBattCreateClose;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = SprdBattDeviceControl;
     DriverObject->MajorFunction[IRP_MJ_PNP]        = SprdBattPnp;
     DriverObject->MajorFunction[IRP_MJ_POWER]      = SprdBattPower;
