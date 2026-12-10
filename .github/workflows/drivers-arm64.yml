@@ -291,38 +291,22 @@ jobs:
             '@echo off',
             'net session >nul 2>&1 || (powershell -NoProfile -Command "Start-Process ''%~f0'' -Verb RunAs" & exit /b)',
             'cd /d "%~dp0"',
-            'set KEY=HKLM\SYSTEM\CurrentControlSet\Services\sprdbatt\Parameters',
-            'echo === SC2730 battery driver STAGED test (crash-safe, one-shot) ===',
-            'echo   0 = load driver only',
-            'echo   1 = + map ADI MMIO',
-            'echo   2 = + read PMIC fuel gauge',
-            'echo   3 = + register with Windows battery class',
-            'echo   4 = + WMI register',
-            'echo   5 = full driver (+ 5s polling)',
-            'set STAGE=',
-            'set /p STAGE=Enter stage 0-5: ',
-            'reg add %KEY% /v TestStage /t REG_DWORD /d %STAGE% /f',
-            'reg add %KEY% /v Progress /t REG_DWORD /d 0 /f',
+            'echo === Installing X6525 SC2730 Battery Driver (v1.0.1.0) ===',
             'certutil -addstore -f Root "%~dp0x6525-test.cer" >nul',
             'certutil -addstore -f TrustedPublisher "%~dp0x6525-test.cer" >nul',
-            'echo Waiting 10s so the registry reaches disk before testing...',
-            'timeout /t 10 /nobreak >nul',
             'pnputil /add-driver "%~dp0sprdbatt\sprdbatt.inf" /install',
-            'reg query %KEY% /v TestStage | find /i "0x%STAGE%" >nul && if not "%STAGE%"=="0" pnputil /restart-device "ACPI\SPRD2730\0"',
-            'timeout /t 5 /nobreak >nul',
             'echo.',
-            'echo === Survived stage %STAGE%! Breadcrumbs: ===',
-            'reg query %KEY%',
+            'reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdbatt\Diag',
             'pnputil /enum-devices /instanceid "ACPI\SPRD2730\0"',
-            'echo If this stage passed, run batt.cmd again with the next stage number.',
+            'echo Done! Check the taskbar battery icon.',
             'pause'
           )
           Set-Content -Path "C:\drv_out\batt.cmd" -Value ($battCmd -join "`r`n") -Encoding ASCII
 
           $battStatusCmd = @(
             '@echo off',
-            'echo === sprdbatt breadcrumbs (PrevStage/PrevProgress = the session that crashed) ===',
-            'reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdbatt\Parameters',
+            'echo === X6525 SC2730 Battery Driver Status ===',
+            'reg query HKLM\SYSTEM\CurrentControlSet\Services\sprdbatt\Diag',
             'pnputil /enum-devices /instanceid "ACPI\SPRD2730\0"',
             'pause'
           )
