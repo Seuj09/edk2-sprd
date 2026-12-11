@@ -36,6 +36,7 @@
 /* AON_APB / PMU_APB / Hardware Mailbox (from live X6525 DTB) */
 #define AON_APB_PA          0x64000000ULL
 #define AON_APB_EB1_SET     0x1004U
+#define AON_APB_GPIO_EB     0x00000002U
 #define AON_APB_MBOX_EB     0x00000004U
 #define AON_APB_AUD_ACC     0x014CU
 #define AON_APB_AUD_ACC_SET 0x114CU
@@ -194,7 +195,7 @@ static VOID ProbeAudioHardware(VOID)
     ULONG val = 0, i;
     BOOLEAN dspReplied = FALSE;
 
-    LogVal(L"Step2Version", 2);
+    LogVal(L"Step2Version", 201);
     LogVal(L"Step", 1);
 
     pa.QuadPart = AUD_SHM_PA;
@@ -217,11 +218,12 @@ static VOID ProbeAudioHardware(VOID)
         goto cleanup;
     }
 
-    /* 1. Enable Mailbox clock and AP access to AGCP/AGDSP */
+    /* 1. Enable GPIO + Mailbox clocks and AP access to AGCP/AGDSP */
     LogVal(L"Step", 2);
-    Wr32(aon, AON_APB_EB1_SET, AON_APB_MBOX_EB);
+    LogVal(L"PmuAudPwrBefore", Rd32(pmu, PMU_AUD_PWR_STATUS));
+    Wr32(aon, AON_APB_EB1_SET, AON_APB_GPIO_EB | AON_APB_MBOX_EB);
     Wr32(aon, AON_APB_AUD_ACC_SET, AON_APB_AUD_ACC_VAL);
-    KeStallExecutionProcessor(100);
+    KeStallExecutionProcessor(500);
 
     aonAcc = Rd32(aon, AON_APB_AUD_ACC);
     pmuSt  = Rd32(pmu, PMU_AUD_PWR_STATUS);
@@ -341,39 +343,8 @@ static VOID ProbeAudioHardware(VOID)
         LogVal(L"SpkGpioDir",  Rd32(gpio, SPK_PA_BANK_OFF + GPIO_DIR_OFF));
     }
 
-    /* 6. Probe AGCP audio subsystem registers ONLY if AGCP is awake (sysstatus == 0 or DSP replied) */
-    LogVal(L"Step", 7);
-    if (dspReplied || ((pmuSt & 0x00001F00U) == 0 && (aonAcc & 0x20U) != 0)) {
-        PUCHAR agcp = NULL, mcdt = NULL, dma = NULL, dig = NULL;
-        pa.QuadPart = AGCP_AHB_PA;
-        agcp = (PUCHAR)MmMapIoSpaceEx(pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
-        pa.QuadPart = MCDT_PA;
-        mcdt = (PUCHAR)MmMapIoSpaceEx(pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
-        pa.QuadPart = AGCP_DMA_PA;
-        dma  = (PUCHAR)MmMapIoSpaceEx(pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
-        pa.QuadPart = DIG_CODEC_PA;
-        dig  = (PUCHAR)MmMapIoSpaceEx(pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
-
-        if (agcp != NULL) {
-            LogVal(L"AgcpAhbEb0", Rd32(agcp, 0x00));
-            LogVal(L"AgcpAhbEb1", Rd32(agcp, 0x04));
-            MmUnmapIoSpace(agcp, 0x1000);
-        }
-        if (mcdt != NULL) {
-            LogVal(L"McdtDmaEn", Rd32(mcdt, 0xB0));
-            LogVal(L"McdtFifoSt0", Rd32(mcdt, 0x134));
-            MmUnmapIoSpace(mcdt, 0x1000);
-        }
-        if (dma != NULL) {
-            LogVal(L"AgcpDmaChnEn", Rd32(dma, 0x1C));
-            MmUnmapIoSpace(dma, 0x1000);
-        }
-        if (dig != NULL) {
-            LogVal(L"DigCodecTopCtl", Rd32(dig, 0x00));
-            MmUnmapIoSpace(dig, 0x1000);
-        }
-    }
-
+    /* 6. Do NOT touch 0x56xxxxxx AGCP peripherals at boot (unclocked slaves cause SError).
+     * Once DspReplyOk and PmuAudPwrStatus are verified, Step 3 enables AGCP_AHB gates first. */
     LogVal(L"Step", 8);
     LogVal(L"Done", 1);
 
@@ -389,8 +360,13 @@ cleanup:
 
 static VOID Worker(PVOID Ctx)
 {
-    UNREFERENCED_PARAMETER(Ctx);
-    ProbeAudioHardware();
+    PAUD_EXT E = (PAUD_EXT)Ctx;
+    LARGE_INTEGER delay;
+    /* Wait 4 seconds so boot & hives settle before probing AON Mailbox/SIPC */
+    delay.QuadPart = -(LONGLONG)4 * 10000000LL;
+    if (KeWaitForSingleObject(&E->Stop, Executive, KernelMode, FALSE, &delay) == STATUS_TIMEOUT) {
+        ProbeAudioHardware();
+    }
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
