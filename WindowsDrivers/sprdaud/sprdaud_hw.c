@@ -209,6 +209,33 @@ static __inline void Wr32(PUCHAR Base, ULONG Off, ULONG Val)
     WRITE_REGISTER_ULONG((volatile ULONG *)(Base + Off), Val);
 }
 
+/* ARM64 PAGE_NOCACHE (Device-nGnRnE) MUST NOT use RtlZeroMemory/RtlCopyMemory
+ * because memset uses DC ZVA which faults with Alignment Fault on Device memory. */
+static void ShmZero32(PUCHAR Base, ULONG Off, ULONG Bytes)
+{
+    ULONG i;
+    for (i = 0; i < Bytes; i += 4)
+        Wr32(Base, Off + i, 0);
+    KeMemoryBarrier();
+}
+
+static void ShmWrite32(PUCHAR Base, ULONG Off, const void *Src, ULONG Bytes)
+{
+    const ULONG *p = (const ULONG *)Src;
+    ULONG i;
+    for (i = 0; i < Bytes; i += 4)
+        Wr32(Base, Off + i, p[i / 4]);
+    KeMemoryBarrier();
+}
+
+static void ShmRead32(PUCHAR Base, ULONG Off, void *Dst, ULONG Bytes)
+{
+    ULONG *p = (ULONG *)Dst;
+    ULONG i;
+    for (i = 0; i < Bytes; i += 4)
+        p[i / 4] = Rd32(Base, Off + i);
+}
+
 static BOOLEAN AdiRead16(ULONG PmicOff, USHORT *OutVal)
 {
     ULONG i, val;
@@ -282,8 +309,7 @@ static BOOLEAN AudSipcSendWait(USHORT Cmd, USHORT Ch, ULONG P0, ULONG P1, ULONG 
     msg.Param1 = P1;
     msg.Param2 = P2;
     msg.Param3 = P3;
-    RtlCopyMemory(g_Hw.Shm + AUD_TX_RING_OFF + slot * sizeof(AUD_SMSG), &msg, sizeof(msg));
-    KeMemoryBarrier();
+    ShmWrite32(g_Hw.Shm, AUD_TX_RING_OFF + slot * sizeof(AUD_SMSG), &msg, sizeof(msg));
     hdr[1] = txWr + 1;
     KeMemoryBarrier();
 
@@ -296,7 +322,7 @@ static BOOLEAN AudSipcSendWait(USHORT Cmd, USHORT Ch, ULONG P0, ULONG P1, ULONG 
         if (rxWr != rxRd) {
             ULONG rslot = rxRd % AUD_RING_SLOTS;
             if (ReplyOut != NULL) {
-                RtlCopyMemory(ReplyOut, g_Hw.Shm + AUD_RX_RING_OFF + rslot * sizeof(AUD_SMSG), sizeof(AUD_SMSG));
+                ShmRead32(g_Hw.Shm, AUD_RX_RING_OFF + rslot * sizeof(AUD_SMSG), ReplyOut, sizeof(AUD_SMSG));
             }
             hdr[2] = rxRd + 1;
             KeMemoryBarrier();
@@ -406,7 +432,7 @@ NTSTATUS SprdAudHwInit(void)
     g_Hw.Muted = FALSE;
     g_Hw.DisableHwStream = ReadSettingDword(L"DisableHwStream", 0) != 0;
 
-    SprdAudLogVal(L"WaveRtVersion", 0x3000000);
+    SprdAudLogVal(L"WaveRtVersion", 0x3000100);
 
     pa.QuadPart = (LONGLONG)AON_APB_PA;
     g_Hw.Aon = (PUCHAR)MmMapIoSpaceEx(pa, 0x2000, PAGE_READWRITE | PAGE_NOCACHE);
@@ -532,7 +558,7 @@ void SprdAudHwStartStream(ULONG SampleRate, ULONG Channels, ULONG BitsPerSample)
 
     /* 3. Notify AGDSP VBC Normal Playback (VBC_DAI_ID_NORMAL_AP01 = 0, stream 0) */
     if (g_Hw.Shm != NULL) {
-        RtlZeroMemory(g_Hw.Shm + AUD_CMD_OFF, 0x400);
+        ShmZero32(g_Hw.Shm, AUD_CMD_OFF, 0x400);
         RtlZeroMemory(&rep, sizeof(rep));
         if (AudSipcSendWait(SND_VBC_DSP_FUNC_STARTUP, AMSG_CH_VBC_CTL,
                             VBC_DAI_ID_NORMAL_AP01, 0, (ULONG)AUD_SHM_PA, 0x380, &rep)) {
@@ -546,8 +572,7 @@ void SprdAudHwStartStream(ULONG SampleRate, ULONG Channels, ULONG BitsPerSample)
         hwp.Channels = Channels ? Channels : 2;
         hwp.Rate = (SampleRate == 44100) ? 1U : 0U; /* SRC_MODE_48000 = 0 */
         hwp.Format = 2U; /* SNDRV_PCM_FORMAT_S16_LE */
-        RtlCopyMemory(g_Hw.Shm + AUD_CMD_OFF, &hwp, sizeof(hwp));
-        KeMemoryBarrier();
+        ShmWrite32(g_Hw.Shm, AUD_CMD_OFF, &hwp, sizeof(hwp));
         if (AudSipcSendWait(SND_VBC_DSP_FUNC_HWPARM, AMSG_CH_VBC_CTL,
                             VBC_DAI_ID_NORMAL_AP01, 0, (ULONG)AUD_SHM_PA, sizeof(hwp), &rep)) {
             SprdAudLogVal(L"DspHwParamOk", 1);
