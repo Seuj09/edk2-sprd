@@ -194,7 +194,7 @@ jobs:
             /OUT:"C:\drv_out\sprdaud\sprdaud.sys" `
             "C:\drv_out\sprdaud\sprdaud.obj" `
             "C:\drv_out\sprdaud\sprdaud_hw.obj" `
-            portcls.lib ksguid.lib stdunk.lib ntoskrnl.lib hal.lib
+            portcls.lib ksguid.lib ntoskrnl.lib hal.lib
           if ($LASTEXITCODE -ne 0) { throw "sprdaud link failed" }
           Remove-Item "C:\drv_out\sprdaud\*.obj" -Force
           Copy-Item "WindowsDrivers\sprdaud\sprdaud.inf" "C:\drv_out\sprdaud\sprdaud.inf" -Force

@@ -9,18 +9,42 @@
 #include <initguid.h>
 #include <ntddk.h>
 #include <portcls.h>
-#include <stdunk.h>
 #include <ks.h>
 #include <ksmedia.h>
 #include "sprdaud_hw.h"
 
 #define AUD_POOL_TAG 'duAS'
 
-/* stdunk.h already defines operator new(size_t, POOL_TYPE, ULONG) and delete. */
+void* __cdecl operator new(size_t sz, POOL_TYPE pool, ULONG tag)
+{
+    UNREFERENCED_PARAMETER(pool);
+    return ExAllocatePool2(POOL_FLAG_NON_PAGED, sz ? sz : 1, tag);
+}
+
+void __cdecl operator delete(void* p) noexcept
+{
+    if (p) ExFreePoolWithTag(p, AUD_POOL_TAG);
+}
+
+void __cdecl operator delete(void* p, size_t sz) noexcept
+{
+    UNREFERENCED_PARAMETER(sz);
+    if (p) ExFreePoolWithTag(p, AUD_POOL_TAG);
+}
+
 extern "C" int __cdecl _purecall(void)
 {
     return 0;
 }
+
+#define IMPLEMENT_IUNKNOWN(ClassName) \
+    volatile LONG m_RefCount; \
+    STDMETHODIMP_(ULONG) AddRef(void) { return (ULONG)InterlockedIncrement(&m_RefCount); } \
+    STDMETHODIMP_(ULONG) Release(void) { \
+        ULONG r = (ULONG)InterlockedDecrement(&m_RefCount); \
+        if (r == 0) delete this; \
+        return r; \
+    }
 
 static PDRIVER_OBJECT g_DriverObj = NULL;
 static PDEVICE_OBJECT g_DevObj = NULL;
@@ -230,12 +254,25 @@ static PCFILTER_DESCRIPTOR g_TopoDesc = {
     0, NULL
 };
 
-class CMiniportTopology : public IMiniportTopology, public CUnknown
+class CMiniportTopology : public IMiniportTopology
 {
 public:
-    DECLARE_STD_UNKNOWN();
-    CMiniportTopology(PUNKNOWN Outer) : CUnknown(Outer) {}
-    ~CMiniportTopology() {}
+    IMPLEMENT_IUNKNOWN(CMiniportTopology);
+    CMiniportTopology() : m_RefCount(0) {}
+    virtual ~CMiniportTopology() {}
+
+    STDMETHODIMP QueryInterface(REFIID riid, PVOID *ppv)
+    {
+        if (IsEqualGUIDAligned(riid, IID_IUnknown) ||
+            IsEqualGUIDAligned(riid, IID_IMiniport) ||
+            IsEqualGUIDAligned(riid, IID_IMiniportTopology)) {
+            *ppv = (IMiniportTopology *)this;
+            AddRef();
+            return STATUS_SUCCESS;
+        }
+        *ppv = NULL;
+        return STATUS_NOINTERFACE;
+    }
 
     STDMETHODIMP Init(PUNKNOWN UnknownAdapter, PRESOURCELIST ResourceList, PPORTTOPOLOGY Port)
     {
@@ -254,19 +291,6 @@ public:
         return STATUS_NOT_IMPLEMENTED;
     }
 };
-
-STDMETHODIMP CMiniportTopology::NonDelegatingQueryInterface(REFIID riid, PVOID *ppv)
-{
-    if (IsEqualGUIDAligned(riid, IID_IUnknown) ||
-        IsEqualGUIDAligned(riid, IID_IMiniport) ||
-        IsEqualGUIDAligned(riid, IID_IMiniportTopology)) {
-        *ppv = (IMiniportTopology *)this;
-        AddRef();
-        return STATUS_SUCCESS;
-    }
-    *ppv = NULL;
-    return STATUS_NOINTERFACE;
-}
 
 /* =========================================================================
  *  WaveRT Miniport & Stream: 48 kHz, 16-bit, Stereo PCM Circular Buffer
@@ -331,7 +355,7 @@ static PCFILTER_DESCRIPTOR g_WaveDesc = {
     0, NULL
 };
 
-class CMiniportWaveRTStream : public IMiniportWaveRTStream, public CUnknown
+class CMiniportWaveRTStream : public IMiniportWaveRTStream
 {
 private:
     PPORTWAVERTSTREAM m_PortStream;
@@ -406,9 +430,9 @@ private:
     }
 
 public:
-    DECLARE_STD_UNKNOWN();
+    IMPLEMENT_IUNKNOWN(CMiniportWaveRTStream);
 
-    CMiniportWaveRTStream(PUNKNOWN Outer) : CUnknown(Outer),
+    CMiniportWaveRTStream() : m_RefCount(0),
         m_PortStream(NULL), m_Mdl(NULL), m_Buf(NULL), m_BufSize(0),
         m_State(KSSTATE_STOP), m_Timer(NULL), m_StartWork(NULL), m_StopWork(NULL),
         m_StartQpc(0), m_PerfFreq(0), m_ReadPos(0),
@@ -419,7 +443,7 @@ public:
         m_PerfFreq = (ULONG64)f.QuadPart;
     }
 
-    ~CMiniportWaveRTStream()
+    virtual ~CMiniportWaveRTStream()
     {
         SetState(KSSTATE_STOP);
         if (m_Timer) {
@@ -564,26 +588,38 @@ public:
         Position->WriteOffset = m_BufSize ? ((play + 1920) % m_BufSize) : 0;
         return STATUS_SUCCESS;
     }
+    STDMETHODIMP QueryInterface(REFIID riid, PVOID *ppv)
+    {
+        if (IsEqualGUIDAligned(riid, IID_IUnknown) ||
+            IsEqualGUIDAligned(riid, IID_IMiniportWaveRTStream)) {
+            *ppv = (IMiniportWaveRTStream *)this;
+            AddRef();
+            return STATUS_SUCCESS;
+        }
+        *ppv = NULL;
+        return STATUS_NOINTERFACE;
+    }
 };
 
-STDMETHODIMP CMiniportWaveRTStream::NonDelegatingQueryInterface(REFIID riid, PVOID *ppv)
-{
-    if (IsEqualGUIDAligned(riid, IID_IUnknown) ||
-        IsEqualGUIDAligned(riid, IID_IMiniportWaveRTStream)) {
-        *ppv = (IMiniportWaveRTStream *)this;
-        AddRef();
-        return STATUS_SUCCESS;
-    }
-    *ppv = NULL;
-    return STATUS_NOINTERFACE;
-}
-
-class CMiniportWaveRT : public IMiniportWaveRT, public CUnknown
+class CMiniportWaveRT : public IMiniportWaveRT
 {
 public:
-    DECLARE_STD_UNKNOWN();
-    CMiniportWaveRT(PUNKNOWN Outer) : CUnknown(Outer) {}
-    ~CMiniportWaveRT() {}
+    IMPLEMENT_IUNKNOWN(CMiniportWaveRT);
+    CMiniportWaveRT() : m_RefCount(0) {}
+    virtual ~CMiniportWaveRT() {}
+
+    STDMETHODIMP QueryInterface(REFIID riid, PVOID *ppv)
+    {
+        if (IsEqualGUIDAligned(riid, IID_IUnknown) ||
+            IsEqualGUIDAligned(riid, IID_IMiniport) ||
+            IsEqualGUIDAligned(riid, IID_IMiniportWaveRT)) {
+            *ppv = (IMiniportWaveRT *)this;
+            AddRef();
+            return STATUS_SUCCESS;
+        }
+        *ppv = NULL;
+        return STATUS_NOINTERFACE;
+    }
 
     STDMETHODIMP Init(PUNKNOWN UnknownAdapter, PRESOURCELIST ResourceList, PPORTWAVERT Port)
     {
@@ -618,7 +654,7 @@ public:
         UNREFERENCED_PARAMETER(Pin);
         if (Capture)
             return STATUS_NOT_SUPPORTED;
-        CMiniportWaveRTStream *s = new (NonPagedPool, AUD_POOL_TAG) CMiniportWaveRTStream(NULL);
+        CMiniportWaveRTStream *s = new (NonPagedPool, AUD_POOL_TAG) CMiniportWaveRTStream();
         if (s == NULL)
             return STATUS_INSUFFICIENT_RESOURCES;
         s->AddRef();
@@ -631,19 +667,6 @@ public:
         return STATUS_SUCCESS;
     }
 };
-
-STDMETHODIMP CMiniportWaveRT::NonDelegatingQueryInterface(REFIID riid, PVOID *ppv)
-{
-    if (IsEqualGUIDAligned(riid, IID_IUnknown) ||
-        IsEqualGUIDAligned(riid, IID_IMiniport) ||
-        IsEqualGUIDAligned(riid, IID_IMiniportWaveRT)) {
-        *ppv = (IMiniportWaveRT *)this;
-        AddRef();
-        return STATUS_SUCCESS;
-    }
-    *ppv = NULL;
-    return STATUS_NOINTERFACE;
-}
 
 /* =========================================================================
  *  PortCls Adapter Entry: StartDevice, AddDevice, DriverEntry
@@ -663,7 +686,7 @@ static NTSTATUS NTAPI StartDevice(PDEVICE_OBJECT DevObj, PIRP Irp, PRESOURCELIST
     /* 1. Register WaveRT subdevice ("Wave") */
     st = PcNewPort(&portWave, CLSID_PortWaveRT);
     if (!NT_SUCCESS(st)) goto done;
-    miniWave = new (NonPagedPool, AUD_POOL_TAG) CMiniportWaveRT(NULL);
+    miniWave = new (NonPagedPool, AUD_POOL_TAG) CMiniportWaveRT();
     if (miniWave == NULL) { st = STATUS_INSUFFICIENT_RESOURCES; goto done; }
     miniWave->AddRef();
     st = portWave->Init(DevObj, Irp, miniWave, NULL, ResList);
@@ -674,7 +697,7 @@ static NTSTATUS NTAPI StartDevice(PDEVICE_OBJECT DevObj, PIRP Irp, PRESOURCELIST
     /* 2. Register Topology subdevice ("Topology") */
     st = PcNewPort(&portTopo, CLSID_PortTopology);
     if (!NT_SUCCESS(st)) goto done;
-    miniTopo = new (NonPagedPool, AUD_POOL_TAG) CMiniportTopology(NULL);
+    miniTopo = new (NonPagedPool, AUD_POOL_TAG) CMiniportTopology();
     if (miniTopo == NULL) { st = STATUS_INSUFFICIENT_RESOURCES; goto done; }
     miniTopo->AddRef();
     st = portTopo->Init(DevObj, Irp, miniTopo, NULL, ResList);
