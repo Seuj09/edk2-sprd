@@ -180,17 +180,21 @@ jobs:
           Remove-Item "C:\drv_out\sprdpwrkey\*.obj" -Force
           Copy-Item "WindowsDrivers\sprdpwrkey\sprdpwrkey.inf" "C:\drv_out\sprdpwrkey\sprdpwrkey.inf" -Force
 
-          # --- 7. sprdaud.sys (WDM AGDSP SIPC Link Probe, ported from Kyros70) ---
-          Write-Host "Compiling sprdaud.sys..."
+          # --- 7. sprdaud.sys (PortCls WaveRT Audio Driver for UMS9230, Class=MEDIA) ---
+          Write-Host "Compiling sprdaud.sys (PortCls WaveRT)..."
           & $cl @commonCl "/IWindowsDrivers\sprdaud" "/FoC:\drv_out\sprdaud\" `
-            "WindowsDrivers\sprdaud\sprdaud.c"
-          if ($LASTEXITCODE -ne 0) { throw "sprdaud compile failed" }
+            "WindowsDrivers\sprdaud\sprdaud_hw.c"
+          if ($LASTEXITCODE -ne 0) { throw "sprdaud_hw compile failed" }
+          & $cl @commonCl "/EHs-c-" "/GR-" "/IWindowsDrivers\sprdaud" "/FoC:\drv_out\sprdaud\" `
+            "WindowsDrivers\sprdaud\sprdaud.cpp"
+          if ($LASTEXITCODE -ne 0) { throw "sprdaud.cpp compile failed" }
           & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /MACHINE:ARM64 /NODEFAULTLIB `
             /ENTRY:DriverEntry /OPT:REF /OPT:ICF /RELEASE `
             /LIBPATH:"$libKm" /LIBPATH:"$vcLib" `
             /OUT:"C:\drv_out\sprdaud\sprdaud.sys" `
             "C:\drv_out\sprdaud\sprdaud.obj" `
-            ntoskrnl.lib hal.lib
+            "C:\drv_out\sprdaud\sprdaud_hw.obj" `
+            portcls.lib ksguid.lib stdunk.lib ntoskrnl.lib hal.lib
           if ($LASTEXITCODE -ne 0) { throw "sprdaud link failed" }
           Remove-Item "C:\drv_out\sprdaud\*.obj" -Force
           Copy-Item "WindowsDrivers\sprdaud\sprdaud.inf" "C:\drv_out\sprdaud\sprdaud.inf" -Force

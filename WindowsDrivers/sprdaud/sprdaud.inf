@@ -1,9 +1,9 @@
 [Version]
 Signature="$WINDOWS NT$"
-Class=System
-ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Class=MEDIA
+ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
 Provider=%ProviderName%
-DriverVer=01/01/2026,2.0.1.0
+DriverVer=01/01/2026,3.0.0.0
 CatalogFile=sprdaud.cat
 PnpLockdown=1
 
@@ -11,7 +11,7 @@ PnpLockdown=1
 DefaultDestDir=12
 
 [SourceDisksNames]
-1=%DiskName%
+1=%DiskName%,,,
 
 [SourceDisksFiles]
 sprdaud.sys=1
@@ -23,10 +23,43 @@ sprdaud.sys=1
 %DeviceDesc%=Aud_Inst,ACPI\SPRD0A03
 
 [Aud_Inst.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration
 CopyFiles=Aud_Files
+AddReg=Aud_AddReg
 
 [Aud_Files]
 sprdaud.sys
+
+[Aud_AddReg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,sprdaud.sys
+HKR,Drivers,SubClasses,,"wave,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%DeviceDesc%
+
+[Aud_Inst.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Wave%,Aud_Wave_If
+AddInterface=%KSCATEGORY_RENDER%,%KSNAME_Wave%,Aud_Wave_If
+AddInterface=%KSCATEGORY_REALTIME%,%KSNAME_Wave%,Aud_Wave_If
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Topology%,Aud_Topo_If
+AddInterface=%KSCATEGORY_TOPOLOGY%,%KSNAME_Topology%,Aud_Topo_If
+
+[Aud_Wave_If]
+AddReg=Aud_Wave_If_AddReg
+
+[Aud_Wave_If_AddReg]
+HKR,,FriendlyName,,%WaveFriendlyName%
+HKR,,CLSID,,%Proxy.CLSID%
+
+[Aud_Topo_If]
+AddReg=Aud_Topo_If_AddReg
+
+[Aud_Topo_If_AddReg]
+HKR,,FriendlyName,,%TopoFriendlyName%
+HKR,,CLSID,,%Proxy.CLSID%
 
 [Aud_Inst.NT.Services]
 AddService=SprdAud,0x00000002,Aud_Service
@@ -35,10 +68,19 @@ AddService=SprdAud,0x00000002,Aud_Service
 DisplayName=%DeviceDesc%
 ServiceType=1
 StartType=3
-ErrorControl=1
+ErrorControl=0
 ServiceBinary=%12%\sprdaud.sys
 
 [Strings]
 ProviderName="Kyros70"
-DiskName="SprdAudio"
-DeviceDesc="Unisoc Audio DSP link probe (UMS9230)"
+DiskName="Unisoc UMS9230 Audio Driver"
+DeviceDesc="Unisoc UMS9230 Audio (WaveRT)"
+WaveFriendlyName="Unisoc UMS9230 Speakers"
+TopoFriendlyName="Unisoc UMS9230 Audio Mixer"
+Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_REALTIME="{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
+KSCATEGORY_TOPOLOGY="{DDA54A40-1E4C-11D1-A050-405705C10000}"
+KSNAME_Wave="Wave"
+KSNAME_Topology="Topology"
