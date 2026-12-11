@@ -16,29 +16,7 @@
 
 #define AUD_POOL_TAG 'duAS'
 
-/* Kernel C++ allocation glue for /NODEFAULTLIB */
-void* __cdecl operator new(size_t sz)
-{
-    return ExAllocatePool2(POOL_FLAG_NON_PAGED, sz ? sz : 1, AUD_POOL_TAG);
-}
-
-void* __cdecl operator new(size_t sz, POOL_TYPE pool, ULONG tag)
-{
-    UNREFERENCED_PARAMETER(pool);
-    return ExAllocatePool2(POOL_FLAG_NON_PAGED, sz ? sz : 1, tag);
-}
-
-void __cdecl operator delete(void* p) noexcept
-{
-    if (p) ExFreePoolWithTag(p, AUD_POOL_TAG);
-}
-
-void __cdecl operator delete(void* p, size_t sz) noexcept
-{
-    UNREFERENCED_PARAMETER(sz);
-    if (p) ExFreePoolWithTag(p, AUD_POOL_TAG);
-}
-
+/* stdunk.h already defines operator new(size_t, POOL_TYPE, ULONG) and delete. */
 extern "C" int __cdecl _purecall(void)
 {
     return 0;
