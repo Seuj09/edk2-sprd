@@ -19,7 +19,11 @@
 
 #define REG_ADI_RD_CMD                  0x0028U
 #define REG_ADI_RD_DATA                 0x002CU
+#define REG_ADI_ARM_FIFO_STS            0x0030U
 #define BIT_ADI_RD_BUSY                 0x80000000U
+#define BIT_ADI_WR_FREQ                 0x80000000U
+#define BIT_ADI_FIFO_FULL               0x00000800U
+#define BIT_ADI_FIFO_EMPTY              0x00000400U
 #define ADI_READ_TIMEOUT_US             2000U
 
 /* SC2730 PMIC register offsets inside ADI slave window */
@@ -32,7 +36,21 @@
 #define SC2730_FGU_BASE                 0x0C00U
 #define SC2730_FGU_VOLTAGE              (SC2730_FGU_BASE + 0x20U)
 #define SC2730_FGU_CURRENT              (SC2730_FGU_BASE + 0x2CU)
+#define SC2730_FGU_CLBCNT_VALH          (SC2730_FGU_BASE + 0x68U)
+#define SC2730_FGU_CLBCNT_VALL          (SC2730_FGU_BASE + 0x6CU)
+#define SC2730_FGU_USER_AREA_SET        (SC2730_FGU_BASE + 0xA0U)
+#define SC2730_FGU_USER_AREA_CLEAR      (SC2730_FGU_BASE + 0xA4U)
 #define SC2730_FGU_USER_AREA            (SC2730_FGU_BASE + 0xA8U)
+#define SC2730_FGU_USER_AREA_SET1       (SC2730_FGU_BASE + 0xC0U)
+#define SC2730_FGU_USER_AREA_CLEAR1     (SC2730_FGU_BASE + 0xC4U)
+#define SC2730_FGU_USER_AREA1           (SC2730_FGU_BASE + 0xC8U)
+
+#define SC27XX_FGU_MODE_AREA_MASK       0xF000U
+#define SC27XX_FGU_MODE_AREA_SHIFT      12U
+#define SC27XX_FGU_CAP_AREA_MASK        0x0FFFU
+#define SC27XX_FGU_DEFAULT_CAP          0x0FFFU
+#define SC27XX_FGU_RTC2_RESET_VALUE     0x0A05U
+#define SC27XX_FGU_NORMAL_POWERTON      0x5U
 
 /* SC2730 BC1.2 / Charger VBUS status (bc1p2@1b9c) */
 #define SC2730_CHARGER_STATUS           0x1B9CU
@@ -42,8 +60,10 @@
 #define SC2730_FGU_VOLT_1000MV_ADC      683U
 #define SC2730_FGU_CUR_1000MA_ADC       1366   /* 683 * 4 * 10000 / 20000 */
 #define SC2730_FGU_CUR_BASE_ADC         8192
+#define SPRD_BATT_FGU_SAMPLE_HZ         2
 
 /* X6525 Battery Specs (DT: charge-full-design = 4950 mAh, nominal 3.85V) */
+#define SPRD_BATT_DESIGN_MAH            4950
 #define X6525_DESIGN_CAPACITY_MWH       19058U
 #define X6525_FULL_CAPACITY_MWH         19058U
 #define X6525_ALERT1_MWH                953U   /* 5% */
@@ -89,6 +109,11 @@ typedef struct _SPRD_BATT_EXT {
     FAST_MUTEX          StateLock;
     BOOLEAN             HasSmoothPct;
     ULONG               SmoothPct;
+    BOOLEAN             CcInit;
+    LONG                InitClb;
+    LONG                InitCap10;
+    LONG                CurCap10;
+    LONG                SavedCap10;
     SPRD_BATT_SAMPLE    LastSample;
 
     BOOLEAN             NotifyEnabled;
