@@ -48,6 +48,7 @@ extern "C" int __cdecl _purecall(void)
 
 static PDRIVER_OBJECT g_DriverObj = NULL;
 static PDEVICE_OBJECT g_DevObj = NULL;
+static PDRIVER_UNLOAD g_PcUnload = NULL;
 
 /* =========================================================================
  *  Topology Miniport: WaveIn Bridge -> Master Volume -> Master Mute -> Speaker
@@ -128,11 +129,25 @@ static NTSTATUS NTAPI TopoPropertyHandler(PPCPROPERTY_REQUEST Req)
         }
         if (Req->Node == TOPO_NODE_MUTE && Req->PropertyItem->Id == KSPROPERTY_AUDIO_MUTE) {
             if (Req->Verb & KSPROPERTY_TYPE_BASICSUPPORT) {
-                if (Req->ValueSize < sizeof(ULONG))
-                    return STATUS_BUFFER_TOO_SMALL;
-                *(PULONG)Req->Value = KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_SET | KSPROPERTY_TYPE_BASICSUPPORT;
-                Req->ValueSize = sizeof(ULONG);
-                return STATUS_SUCCESS;
+                if (Req->ValueSize >= sizeof(KSPROPERTY_DESCRIPTION)) {
+                    PKSPROPERTY_DESCRIPTION desc = (PKSPROPERTY_DESCRIPTION)Req->Value;
+                    desc->AccessFlags = KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_SET | KSPROPERTY_TYPE_BASICSUPPORT;
+                    desc->DescriptionSize = sizeof(KSPROPERTY_DESCRIPTION);
+                    desc->PropTypeSet.Set = KSPROPTYPESETID_General;
+                    desc->PropTypeSet.Id = VT_BOOL;
+                    desc->PropTypeSet.Flags = 0;
+                    desc->MembersListCount = 0;
+                    desc->Reserved = 0;
+                    Req->ValueSize = sizeof(KSPROPERTY_DESCRIPTION);
+                    return STATUS_SUCCESS;
+                }
+                if (Req->ValueSize >= sizeof(ULONG)) {
+                    *(PULONG)Req->Value = KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_SET | KSPROPERTY_TYPE_BASICSUPPORT;
+                    Req->ValueSize = sizeof(ULONG);
+                    return STATUS_SUCCESS;
+                }
+                Req->ValueSize = sizeof(KSPROPERTY_DESCRIPTION);
+                return STATUS_BUFFER_OVERFLOW;
             }
             if (Req->ValueSize < sizeof(BOOL))
                 return STATUS_BUFFER_TOO_SMALL;
@@ -286,9 +301,43 @@ public:
         *Description = &g_TopoDesc;
         return STATUS_SUCCESS;
     }
-    STDMETHODIMP DataRangeIntersection(ULONG, PKSDATARANGE, PKSDATARANGE, ULONG, PVOID, PULONG)
+    STDMETHODIMP DataRangeIntersection(ULONG PinId, PKSDATARANGE ClientRange,
+                                       PKSDATARANGE MyRange, ULONG OutputBufferLength,
+                                       PVOID ResultantFormat, PULONG ResultantFormatLength)
     {
-        return STATUS_NOT_IMPLEMENTED;
+        UNREFERENCED_PARAMETER(PinId);
+        UNREFERENCED_PARAMETER(MyRange);
+        if (ClientRange == NULL || ResultantFormatLength == NULL)
+            return STATUS_INVALID_PARAMETER;
+        if (!IsEqualGUIDAligned(ClientRange->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) &&
+            !IsEqualGUIDAligned(ClientRange->MajorFormat, KSDATAFORMAT_TYPE_WILDCARD))
+            return STATUS_NO_MATCH;
+        if (!IsEqualGUIDAligned(ClientRange->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) &&
+            !IsEqualGUIDAligned(ClientRange->SubFormat, KSDATAFORMAT_SUBTYPE_WILDCARD))
+            return STATUS_NO_MATCH;
+
+        ULONG need = sizeof(KSDATAFORMAT_WAVEFORMATEX);
+        *ResultantFormatLength = need;
+        if (OutputBufferLength == 0)
+            return STATUS_BUFFER_OVERFLOW;
+        if (OutputBufferLength < need || ResultantFormat == NULL)
+            return STATUS_BUFFER_TOO_SMALL;
+
+        PKSDATAFORMAT_WAVEFORMATEX out = (PKSDATAFORMAT_WAVEFORMATEX)ResultantFormat;
+        RtlZeroMemory(out, need);
+        out->DataFormat.FormatSize = need;
+        out->DataFormat.SampleSize = 4;
+        out->DataFormat.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
+        out->DataFormat.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+        out->DataFormat.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
+        out->WaveFormatEx.wFormatTag = WAVE_FORMAT_PCM;
+        out->WaveFormatEx.nChannels = 2;
+        out->WaveFormatEx.nSamplesPerSec = 48000;
+        out->WaveFormatEx.wBitsPerSample = 16;
+        out->WaveFormatEx.nBlockAlign = 4;
+        out->WaveFormatEx.nAvgBytesPerSec = 48000 * 4;
+        out->WaveFormatEx.cbSize = 0;
+        return STATUS_SUCCESS;
     }
 };
 
@@ -358,14 +407,14 @@ static PCFILTER_DESCRIPTOR g_WaveDesc = {
 class CMiniportWaveRTStream : public IMiniportWaveRTStream
 {
 private:
+    KSPIN_LOCK        m_StreamLock;
     PPORTWAVERTSTREAM m_PortStream;
     PMDL              m_Mdl;
     PUCHAR            m_Buf;
     ULONG             m_BufSize;
     KSSTATE           m_State;
     PEX_TIMER         m_Timer;
-    PIO_WORKITEM      m_StartWork;
-    PIO_WORKITEM      m_StopWork;
+    volatile LONG     m_InTimer;
     ULONG64           m_StartQpc;
     ULONG64           m_PerfFreq;
     ULONG             m_ReadPos;
@@ -377,46 +426,53 @@ private:
     {
         UNREFERENCED_PARAMETER(Timer);
         CMiniportWaveRTStream *s = (CMiniportWaveRTStream *)Context;
-        if (s->m_State != KSSTATE_RUN || s->m_Buf == NULL || s->m_BufSize == 0)
-            return;
+        KIRQL irql;
+        BOOLEAN rearm = FALSE;
 
-        ULONG curPos = s->ComputePlayOffset();
-        ULONG avail = (curPos >= s->m_ReadPos)
-                    ? (curPos - s->m_ReadPos)
-                    : (s->m_BufSize - s->m_ReadPos + curPos);
-        /* Cap per-tick feed to 10 ms (480 frames = 1920 bytes) */
-        if (avail > 1920) {
-            s->m_ReadPos = (curPos + s->m_BufSize - 1920) % s->m_BufSize;
-            avail = 1920;
+        InterlockedIncrement(&s->m_InTimer);
+        KeAcquireSpinLock(&s->m_StreamLock, &irql);
+        if (s->m_State == KSSTATE_RUN && s->m_Buf != NULL && s->m_BufSize >= 4) {
+            ULONG curPos = s->ComputePlayOffset();
+            ULONG avail = (curPos >= s->m_ReadPos)
+                        ? (curPos - s->m_ReadPos)
+                        : (s->m_BufSize - s->m_ReadPos + curPos);
+            /* Cap per-tick feed to 10 ms (480 frames = 1920 bytes) */
+            if (avail > 1920) {
+                s->m_ReadPos = (curPos + s->m_BufSize - 1920) % s->m_BufSize;
+                avail = 1920;
+            }
+            avail &= ~3U;
+            while (avail >= 4) {
+                ULONG chunk = s->m_BufSize - s->m_ReadPos;
+                if (chunk > avail) chunk = avail;
+                chunk &= ~3U;
+                if (chunk == 0) break;
+                SprdAudHwFeedPcm((const SHORT *)(s->m_Buf + s->m_ReadPos), chunk / 4);
+                s->m_ReadPos = (s->m_ReadPos + chunk) % s->m_BufSize;
+                avail -= chunk;
+            }
+            rearm = (s->m_Timer != NULL);
         }
-        avail &= ~3U;
-        while (avail >= 4) {
-            ULONG chunk = s->m_BufSize - s->m_ReadPos;
-            if (chunk > avail) chunk = avail;
-            chunk &= ~3U;
-            if (chunk == 0) break;
-            SprdAudHwFeedPcm((const SHORT *)(s->m_Buf + s->m_ReadPos), chunk / 4);
-            s->m_ReadPos = (s->m_ReadPos + chunk) % s->m_BufSize;
-            avail -= chunk;
-        }
+        KeReleaseSpinLock(&s->m_StreamLock, irql);
 
-        EXT_SET_PARAMETERS sp;
-        ExInitializeSetTimerParameters(&sp);
-        ExSetTimer(s->m_Timer, -50000LL, 0, &sp); /* next 5 ms tick */
+        if (rearm) {
+            EXT_SET_PARAMETERS sp;
+            ExInitializeSetTimerParameters(&sp);
+            ExSetTimer(s->m_Timer, -50000LL, 0, &sp); /* next 5 ms tick */
+        }
+        InterlockedDecrement(&s->m_InTimer);
     }
 
-    static VOID StartWorkCb(PDEVICE_OBJECT DevObj, PVOID Ctx)
+    void WaitTimerIdle(void)
     {
-        UNREFERENCED_PARAMETER(DevObj);
-        UNREFERENCED_PARAMETER(Ctx);
-        SprdAudHwStartStream(48000, 2, 16);
-    }
-
-    static VOID StopWorkCb(PDEVICE_OBJECT DevObj, PVOID Ctx)
-    {
-        UNREFERENCED_PARAMETER(DevObj);
-        UNREFERENCED_PARAMETER(Ctx);
-        SprdAudHwStopStream();
+        if (m_Timer)
+            ExCancelTimer(m_Timer, NULL);
+        if (KeGetCurrentIrql() == PASSIVE_LEVEL) {
+            LARGE_INTEGER d;
+            d.QuadPart = -10000LL; /* 1 ms */
+            while (InterlockedCompareExchange(&m_InTimer, 0, 0) != 0)
+                KeDelayExecutionThread(KernelMode, FALSE, &d);
+        }
     }
 
     ULONG ComputePlayOffset(void)
@@ -434,11 +490,12 @@ public:
 
     CMiniportWaveRTStream() : m_RefCount(0),
         m_PortStream(NULL), m_Mdl(NULL), m_Buf(NULL), m_BufSize(0),
-        m_State(KSSTATE_STOP), m_Timer(NULL), m_StartWork(NULL), m_StopWork(NULL),
+        m_State(KSSTATE_STOP), m_Timer(NULL), m_InTimer(0),
         m_StartQpc(0), m_PerfFreq(0), m_ReadPos(0),
         m_SampleRate(48000), m_Channels(2), m_BitsPerSample(16)
     {
         LARGE_INTEGER f;
+        KeInitializeSpinLock(&m_StreamLock);
         KeQueryPerformanceCounter(&f);
         m_PerfFreq = (ULONG64)f.QuadPart;
     }
@@ -446,12 +503,11 @@ public:
     virtual ~CMiniportWaveRTStream()
     {
         SetState(KSSTATE_STOP);
+        WaitTimerIdle();
         if (m_Timer) {
             ExDeleteTimer(m_Timer, TRUE, TRUE, NULL);
             m_Timer = NULL;
         }
-        if (m_StartWork) { IoFreeWorkItem(m_StartWork); m_StartWork = NULL; }
-        if (m_StopWork)  { IoFreeWorkItem(m_StopWork);  m_StopWork = NULL; }
         if (m_PortStream) {
             m_PortStream->Release();
             m_PortStream = NULL;
@@ -470,10 +526,6 @@ public:
             m_BitsPerSample = wf->WaveFormatEx.wBitsPerSample;
         }
         m_Timer = ExAllocateTimer(TimerCb, this, EX_TIMER_HIGH_RESOLUTION);
-        if (g_DevObj != NULL) {
-            m_StartWork = IoAllocateWorkItem(g_DevObj);
-            m_StopWork  = IoAllocateWorkItem(g_DevObj);
-        }
         return STATUS_SUCCESS;
     }
 
@@ -513,17 +565,25 @@ public:
 
     STDMETHODIMP_(VOID) FreeAudioBuffer(PMDL AudioBufferMdl, ULONG BufferSize)
     {
+        KIRQL irql;
+        PUCHAR oldBuf;
         UNREFERENCED_PARAMETER(BufferSize);
+
         SetState(KSSTATE_STOP);
-        if (m_Buf && AudioBufferMdl) {
-            m_PortStream->UnmapAllocatedPages(m_Buf, AudioBufferMdl);
-            m_Buf = NULL;
+        KeAcquireSpinLock(&m_StreamLock, &irql);
+        oldBuf = m_Buf;
+        m_Buf = NULL;
+        m_BufSize = 0;
+        KeReleaseSpinLock(&m_StreamLock, irql);
+        WaitTimerIdle();
+
+        if (oldBuf && AudioBufferMdl) {
+            m_PortStream->UnmapAllocatedPages(oldBuf, AudioBufferMdl);
         }
         if (AudioBufferMdl) {
             m_PortStream->FreePagesFromMdl(AudioBufferMdl);
             if (m_Mdl == AudioBufferMdl) m_Mdl = NULL;
         }
-        m_BufSize = 0;
     }
 
     STDMETHODIMP_(VOID) GetHWLatency(PKSRTAUDIO_HWLATENCY Latency)
@@ -559,14 +619,21 @@ public:
 
     STDMETHODIMP SetState(KSSTATE State)
     {
-        KSSTATE prev = m_State;
+        KIRQL irql;
+        KSSTATE prev;
+
+        KeAcquireSpinLock(&m_StreamLock, &irql);
+        prev = m_State;
         m_State = State;
         if (State == KSSTATE_RUN && prev != KSSTATE_RUN) {
             LARGE_INTEGER now = KeQueryPerformanceCounter(NULL);
             m_StartQpc = (ULONG64)now.QuadPart;
             m_ReadPos = 0;
-            if (m_StartWork)
-                IoQueueWorkItem(m_StartWork, StartWorkCb, DelayedWorkQueue, NULL);
+        }
+        KeReleaseSpinLock(&m_StreamLock, irql);
+
+        if (State == KSSTATE_RUN && prev != KSSTATE_RUN) {
+            SprdAudHwRequestStream(TRUE, m_SampleRate, m_Channels, m_BitsPerSample);
             if (m_Timer) {
                 EXT_SET_PARAMETERS sp;
                 ExInitializeSetTimerParameters(&sp);
@@ -575,8 +642,7 @@ public:
         } else if (State != KSSTATE_RUN && prev == KSSTATE_RUN) {
             if (m_Timer)
                 ExCancelTimer(m_Timer, NULL);
-            if (m_StopWork)
-                IoQueueWorkItem(m_StopWork, StopWorkCb, DelayedWorkQueue, NULL);
+            SprdAudHwRequestStream(FALSE, 0, 0, 0);
         }
         return STATUS_SUCCESS;
     }
@@ -633,9 +699,43 @@ public:
         *Description = &g_WaveDesc;
         return STATUS_SUCCESS;
     }
-    STDMETHODIMP DataRangeIntersection(ULONG, PKSDATARANGE, PKSDATARANGE, ULONG, PVOID, PULONG)
+    STDMETHODIMP DataRangeIntersection(ULONG PinId, PKSDATARANGE ClientRange,
+                                       PKSDATARANGE MyRange, ULONG OutputBufferLength,
+                                       PVOID ResultantFormat, PULONG ResultantFormatLength)
     {
-        return STATUS_NOT_IMPLEMENTED;
+        UNREFERENCED_PARAMETER(PinId);
+        UNREFERENCED_PARAMETER(MyRange);
+        if (ClientRange == NULL || ResultantFormatLength == NULL)
+            return STATUS_INVALID_PARAMETER;
+        if (!IsEqualGUIDAligned(ClientRange->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) &&
+            !IsEqualGUIDAligned(ClientRange->MajorFormat, KSDATAFORMAT_TYPE_WILDCARD))
+            return STATUS_NO_MATCH;
+        if (!IsEqualGUIDAligned(ClientRange->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) &&
+            !IsEqualGUIDAligned(ClientRange->SubFormat, KSDATAFORMAT_SUBTYPE_WILDCARD))
+            return STATUS_NO_MATCH;
+
+        ULONG need = sizeof(KSDATAFORMAT_WAVEFORMATEX);
+        *ResultantFormatLength = need;
+        if (OutputBufferLength == 0)
+            return STATUS_BUFFER_OVERFLOW;
+        if (OutputBufferLength < need || ResultantFormat == NULL)
+            return STATUS_BUFFER_TOO_SMALL;
+
+        PKSDATAFORMAT_WAVEFORMATEX out = (PKSDATAFORMAT_WAVEFORMATEX)ResultantFormat;
+        RtlZeroMemory(out, need);
+        out->DataFormat.FormatSize = need;
+        out->DataFormat.SampleSize = 4;
+        out->DataFormat.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
+        out->DataFormat.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+        out->DataFormat.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
+        out->WaveFormatEx.wFormatTag = WAVE_FORMAT_PCM;
+        out->WaveFormatEx.nChannels = 2;
+        out->WaveFormatEx.nSamplesPerSec = 48000;
+        out->WaveFormatEx.wBitsPerSample = 16;
+        out->WaveFormatEx.nBlockAlign = 4;
+        out->WaveFormatEx.nAvgBytesPerSec = 48000 * 4;
+        out->WaveFormatEx.cbSize = 0;
+        return STATUS_SUCCESS;
     }
     STDMETHODIMP GetDeviceDescription(PDEVICE_DESCRIPTION DeviceDescription)
     {
@@ -725,16 +825,18 @@ static NTSTATUS NTAPI AddDevice(PDRIVER_OBJECT DrvObj, PDEVICE_OBJECT Pdo)
 
 static VOID NTAPI AudUnload(PDRIVER_OBJECT DrvObj)
 {
-    UNREFERENCED_PARAMETER(DrvObj);
     SprdAudHwCleanup();
+    if (g_PcUnload)
+        g_PcUnload(DrvObj);
 }
 
 extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT DrvObj, PUNICODE_STRING RegPath)
 {
     g_DriverObj = DrvObj;
-    SprdAudLogVal(L"DriverLoaded", 3);
+    SprdAudLogVal(L"DriverLoaded", 4);
     NTSTATUS st = PcInitializeAdapterDriver(DrvObj, RegPath, AddDevice);
     if (NT_SUCCESS(st)) {
+        g_PcUnload = DrvObj->DriverUnload;
         DrvObj->DriverUnload = AudUnload;
     }
     return st;

@@ -8,9 +8,9 @@ extern "C" {
 NTSTATUS SprdAudHwInit(void);
 void SprdAudHwCleanup(void);
 
-/* Called at PASSIVE_LEVEL when Windows starts/stops audio playback. */
-void SprdAudHwStartStream(ULONG SampleRate, ULONG Channels, ULONG BitsPerSample);
-void SprdAudHwStopStream(void);
+/* Safe at <= DISPATCH_LEVEL: signals the serialized hardware worker thread to
+ * start or stop the UMS9230 speaker audio path without UAF/race hazards. */
+void SprdAudHwRequestStream(BOOLEAN Run, ULONG SampleRate, ULONG Channels, ULONG BitsPerSample);
 
 /* Called from 5ms WaveRT timer callback at DISPATCH_LEVEL to feed VBC FIFO. */
 void SprdAudHwFeedPcm(const SHORT *StereoPcm, ULONG Frames);
