@@ -17,7 +17,7 @@
   GCC:*_*_AARCH64_CC_FLAGS = -DENABLE_SIMPLE_INIT -DLOW_RAM
 
 [PcdsFixedAtBuild.common]
-  # MIPI DSI panel, 720 x 1612 portrait (stock DT: FT8057 or NT36528 variant),
+  # MIPI DSI panel, 720 x 1612 portrait (NT36528 on the target unit),
   # bootloader framebuffer @ 0x9e000000 (size 0xab0000).
   gSprdTokenSpaceGuid.PcdMipiFrameBufferWidth|720
   gSprdTokenSpaceGuid.PcdMipiFrameBufferHeight|1612
