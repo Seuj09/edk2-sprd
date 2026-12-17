@@ -1,0 +1,28 @@
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = X669LogSave
+  FILE_GUID                      = 697e8341-571a-4ab1-a2e5-00b8a1989c85
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = X669LogSaveMain
+
+[Sources]
+  X669LogSave.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiLib
+  UefiBootServicesTableLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  BaseLib
+  PrintLib
+  IoLib
+  DebugLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiPartitionInfoProtocolGuid

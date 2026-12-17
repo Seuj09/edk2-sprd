@@ -94,3 +94,16 @@ to be confirmed (the DT controller string alone may not match this unit).
 - Touch DXE (new; touch IC unconfirmed)
 - Per-device memory map and ACPI DSDT (currently X6525-specific in `Silicon/Spreadtrum/ums9230`)
 - Confirm the touch IC of the target unit (panel is NT36528)
+
+## First hardware boot (DEBUG image) - results
+- Display, Boot Menu, volume keys and the UEFI Shell all work.
+- `map -r` showed UFS block devices (BLK0..BLK5) with GPT partitions, so the UFS host + UfsPassThru + ScsiDisk stack initialised.
+- `dblk blk0 1 1` printed zeros: most likely BLK0 is a LUN without a partition table, not a read failure. `X669LogSave` now checks every BLK.
+
+## Retrieving the UEFI log from Android
+`startup.nsh` runs `X669LogSave.efi`, which saves a text report at offset 48 MiB of `boot_a` and `boot_b` (unused padding in both the stock and UEFI boot images). After booting back to Android with root:
+
+    su -c "dd if=/dev/block/by-name/boot_a bs=1M skip=48 count=1 of=/sdcard/uefi_log_a.txt"
+    su -c "dd if=/dev/block/by-name/boot_b bs=1M skip=48 count=1 of=/sdcard/uefi_log_b.txt"
+
+The file starts with `X669LOG1`. Flashing a full 64 MiB stock boot image overwrites it.

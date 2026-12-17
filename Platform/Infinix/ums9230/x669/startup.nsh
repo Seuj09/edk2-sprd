@@ -6,8 +6,7 @@ echo ""
 echo "[1/2] map -r:"
 map -r
 echo ""
-echo "[2/2] dblk blk0 1 1 (GPT header of first block device):"
-dblk blk0 1 1
+echo "[2/2] X669LogSave: scan every BLK, dump UFS regs, save log to boot_a/boot_b"
+X669LogSave.efi
 echo ""
-echo "=== Done! Look for BLK0..BLKn and EFI PART above ==="
-echo "=== If no BLK devices appear, the UFS driver is not loaded yet ==="
+echo "=== Done. Read the log back from Android (see docs/X669_HW_NOTES.md) ==="

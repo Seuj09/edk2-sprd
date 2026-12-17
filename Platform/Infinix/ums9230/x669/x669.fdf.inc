@@ -3,6 +3,7 @@
   INF MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruDxe.inf
   INF MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
   INF MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
+  INF Platform/Infinix/ums9230/x669/Apps/X669LogSave/X669LogSave.inf
 // TODO(x669): add the touch DXE here once written.
 
 // UEFI Shell auto-diagnostic script (exposed as FS0:\startup.nsh)
