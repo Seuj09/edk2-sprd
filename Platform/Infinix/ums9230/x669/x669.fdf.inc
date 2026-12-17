@@ -1,5 +1,9 @@
-// per-device BSP DXEs
-// TODO(x669): add UFS host controller DXE and FT8722 touch DXE here once written.
+// per-device BSP DXEs: UFS storage (Sprd host controller + generic UFS/SCSI stack)
+  INF Silicon/Spreadtrum/ums9230/Drivers/SprdUfsDxe/SprdUfsDxe.inf
+  INF MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruDxe.inf
+  INF MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
+  INF MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
+// TODO(x669): add the touch DXE here once written.
 
 // UEFI Shell auto-diagnostic script (exposed as FS0:\startup.nsh)
 FILE FREEFORM = 65259230-5741-4755-8001-535441525455 {

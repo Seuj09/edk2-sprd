@@ -21,6 +21,7 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"AP_SPI3",                 0x20150000,   0x00001000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"SDIO0/SD",                0x201A0000,   0x00001000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"SDIO3/EMMC",              0x201D0000,   0x00001000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+    {"UFS_HCI",                 0x20200000,   0x00010000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"AP_I2C5_6",               0x20210000,   0x00020000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"AP_AHB",                  0x20400000,   0x00010000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"APMA_DMA",                0x20410000,   0x00004000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
@@ -38,6 +39,7 @@ static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
     {"ADI",                     0x64200000,   0x00100000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"AP_EFUSE",                0x643D0000,   0x00010000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"WATCHDOG",                0x644E0000,   0x00010000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+    {"UFS_ANALOG",              0x64560000,   0x00010000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"PINCTRL",                 0x64710000,   0x00010000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
     {"USB",                     0x64900000,   0x00002000,   AddDev,    MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
 

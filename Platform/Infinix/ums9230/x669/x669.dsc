@@ -29,7 +29,12 @@
   gSprdTokenSpaceGuid.PcdMipiDisplayInitialized|TRUE
 
 [Components.common]
-  # TODO(x669): UFS host controller driver (UFS @ 0x20200000, "sprd,ufshc").
-  #             The X6525 SprdEmmcDxe does not apply to this device.
-  # TODO(x669): FocalTech FT8722 touch driver (SPI3 @ 0x20150000).
+  # UFS storage: Sprd host controller + generic EDK2 UFS/SCSI stack.
+  # (The X6525 eMMC driver is not used on this device.)
+  Silicon/Spreadtrum/ums9230/Drivers/SprdUfsDxe/SprdUfsDxe.inf
+  MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruDxe.inf
+  MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
+  MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
+
+  # TODO(x669): touch driver (SPI3 @ 0x20150000, DT says focaltech,FT8722).
   #             SprdTd4160TouchDxe is intentionally NOT included.

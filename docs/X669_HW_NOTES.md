@@ -27,6 +27,25 @@ the GKI kernel source tree). Variant ops to reproduce: `ufs_sprd_hw_init`, `ufs_
 Confirmed on the target unit's kernel command line: `boot_device_type=ufs`,
 `androidboot.boot_devices=soc/soc:ap-apb/20200000.ufs`, `FlashID=Ymtc+YMUS8B2TE2A2C1`, 4096M RAM, boot slot `_a`.
 
+### UFS bring-up sequence (decoded from ufs-sprd_qogirl6.ko, implemented in SprdUfsDxe)
+
+Syscon fields (`{bank, reg, mask}`): aon_apb_ufs_en {aon_apb 0x4, 0x1800}, ap_ahb_ufs_clk {ap_ahb 0x3124, 0x40},
+ap_apb_ufs_rst {ap_apb 0x4, 0x1000000}, ap_apb_ufs_en {ap_apb 0xC, 0x1}, ufs_refclk_on {ap_ahb 0x311C, 0x1},
+ahb_ufs_lp {ap_ahb 0x3104, 0x37000000}, ahb_ufs_force_isol {ap_ahb 0x3104, 0x8000000},
+ahb_ufs_cb {ap_ahb 0x311C, 0x6}, ahb_ufs_ies_en {ap_ahb 0x3108, 0x1}, ahb_ufs_cg_pclkreq {ap_ahb 0x3124, 0x1},
+ap_apb_ufs_glb_rst {ap_apb 0x0, 0x10}. Banks: ap_apb 0x20000000, ap_ahb 0x20400000, aon_apb 0x64000000.
+
+Clock gates (ums9230-clk.ko): `ufs_en` = ap_apb 0xC bit 0, `ufs_reg_eb` = ap_apb 0xC bit 1. The pclk/hclk muxes
+(AP_CLK 0xA0 / 0x8C, bits 2:0) are left as the bootloader set them; their values are printed at driver start.
+
+Order of operations (ufs_sprd_reset): glb reset pulse (10 us), enable gates/lp/cb, PHY analog writes
+(0x68, 0xC01C/0xC81C, 0xC050, 0xC0C4.., 0xC120/0xC920, 0xC0F0/0xC8F0), release isolation, soft reset pulse (10 us),
+ies_en + cg_pclkreq, then 0x40/0xF0/0xC038 tweaks. If aon_apb+0xF8 (version id) == 1, two more PHY writes
+(0xC048, 0xC04C). Controller hooks: PRE HCE = that reset; POST HCE = write 0x100 to HCI 0xFC; PRE link startup =
+DME_SET(0xD0A0, 0x13) and DME_SET(PA_LOCAL_TX_LCC_ENABLE 0x155E, 0). HCI version is forced to 0x210.
+Not ported: HS-gear change, hibern8, device quirks. The vendor code also writes 0 to HCI offset 0 under a lock in
+PRE HCE; its purpose is unclear (offset 0 is the read-only CAP register) and it is omitted.
+
 ## Display
 
 MIPI DSI, 4 lanes, 720 x 1612, 68 x 152 mm. Two panel variants in the stock DT:
@@ -69,7 +88,9 @@ to be confirmed (the DT controller string alone may not match this unit).
 
 ## Open items
 
-- UFS host controller DXE (new)
-- FT8722 touch DXE (new)
+- SprdUfsDxe is written but untested on hardware and not yet built (no toolchain in the authoring session; it
+  passes a clang -Wall -Wextra syntax check against the pinned EDK2 headers). First test: boot it and check that
+  startup.nsh `map -r` shows block devices.
+- Touch DXE (new; touch IC unconfirmed)
 - Per-device memory map and ACPI DSDT (currently X6525-specific in `Silicon/Spreadtrum/ums9230`)
 - Confirm the touch IC of the target unit (panel is NT36528)
