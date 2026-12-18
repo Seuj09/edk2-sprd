@@ -4,6 +4,7 @@
   INF MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
   INF MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
   INF Platform/Infinix/ums9230/x669/Apps/X669LogSave/X669LogSave.inf
+  INF Platform/Infinix/ums9230/x669/Apps/X669AndroidBoot/X669AndroidBoot.inf
 // TODO(x669): add the touch DXE here once written.
 
 // UEFI Shell auto-diagnostic script (exposed as FS0:\startup.nsh)

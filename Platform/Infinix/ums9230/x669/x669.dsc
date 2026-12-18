@@ -38,6 +38,8 @@
 
   # Storage diagnostic: lists BlockIo devices, saves a text log into boot_a/boot_b @48MiB
   Platform/Infinix/ums9230/x669/Apps/X669LogSave/X669LogSave.inf
+  # Boots the stock Android slot straight from UEFI (read-only, 5 s cancel countdown)
+  Platform/Infinix/ums9230/x669/Apps/X669AndroidBoot/X669AndroidBoot.inf
 
   # TODO(x669): touch driver (SPI3 @ 0x20150000, DT says focaltech,FT8722).
   #             SprdTd4160TouchDxe is intentionally NOT included.

@@ -1,0 +1,38 @@
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = X669AndroidBoot
+  FILE_GUID                      = 3c1e0f6a-9b2d-4c57-8a41-6d0e5b7c92f1
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 0.1
+  ENTRY_POINT                    = X669AndroidBootMain
+
+[BuildOptions]
+  GCC:*_*_*_CC_FLAGS = -include src/config-uefi.h -Wno-pointer-to-int-cast
+
+[Sources]
+  X669AndroidBoot.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  EmbeddedPkg/EmbeddedPkg.dec
+  ArmPkg/ArmPkg.dec
+  SimpleInit.dec
+
+[LibraryClasses]
+  UefiApplicationEntryPoint
+  UefiLib
+  UefiBootServicesTableLib
+  BaseMemoryLib
+  MemoryAllocationLib
+  BaseLib
+  PrintLib
+  DebugLib
+  ArmLib
+  CacheMaintenanceLib
+  UfdtLib
+  FdtLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiPartitionInfoProtocolGuid
