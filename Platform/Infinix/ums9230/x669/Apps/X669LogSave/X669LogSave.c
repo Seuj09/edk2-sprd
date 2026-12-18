@@ -1,17 +1,18 @@
 /** @file
-  X669LogSave - storage diagnostic for the Infinix HOT 30i (X669) port.
+  X669LogSave - storage/boot diagnostic for the Infinix HOT 30i (X669) port.
 
   Walks every EFI_BLOCK_IO_PROTOCOL instance, records what the UFS stack
   found (size, GPT presence, partition names), dumps the UFS host controller
-  registers, prints the report on screen and saves it as plain text into a
-  scratch area inside the "boot_a"/"boot_b" partitions so it can be read back
-  from Android:
+  registers and the PMIC reboot-reason register, prints everything on screen
+  and appends it to a small log ring stored inside the "misc" partition so it
+  survives re-flashing boot, and can be read back from Android with root:
 
-    su -c "dd if=/dev/block/by-name/boot_a bs=1M skip=48 count=1 of=/sdcard/uefi_log_a.txt"
+    su -c "dd if=/dev/block/by-name/misc bs=1k skip=512 count=128 2>/dev/null" | strings > /sdcard/uefi_log.txt
 
-  The scratch area is at 48 MiB. The stock boot image uses only the first
-  ~41 MiB of the 64 MiB partition and the AVB footer sits at the very end, so
-  this area is unused padding in both the stock and the UEFI image.
+  Layout (offsets inside "misc", which is 1 MiB; Android only uses its first
+  ~32 KiB):
+    512 KiB          header block: "X669LGH1" + UINT32 boot counter
+    512 KiB + 4 KiB  7 entries x 16 KiB, entry = counter % 7
   Writes go through the partition's own BlockIo, which is bounds-checked.
 **/
 
@@ -26,9 +27,18 @@
 #include <Library/PrintLib.h>
 #include <Library/IoLib.h>
 
-#define LOG_OFFSET_BYTES   (48ULL * 1024 * 1024)
-#define LOG_MAX_BYTES      0x10000
+#define LOG_BASE_BYTES     (512ULL * 1024)
+#define LOG_ENTRY_BYTES    0x4000
+#define LOG_ENTRIES        7
+#define LOG_MAX_BYTES      LOG_ENTRY_BYTES
 #define UFS_HCI_BASE       0x20200000ULL
+
+#define ADI_BASE_PHYS      0x64200000ULL
+#define ADI_RD_CMD         0x28
+#define ADI_RD_DATA        0x2C
+#define ADI_SLAVE_PHYS     0x64220000ULL
+#define PMIC_RST_STATUS    0x1BAC
+#define PMIC_SWRST_CTRL0   0x1BF8
 
 STATIC CHAR8  *mLog;
 STATIC UINTN  mLogLen;
@@ -93,55 +103,116 @@ ShowLog (
 }
 
 STATIC
-BOOLEAN
-IsBootName (
-  IN CONST CHAR8  *N
+UINT16
+AdiRead (
+  IN UINT32  Reg
   )
 {
-  return (AsciiStrCmp (N, "boot_a") == 0) || (AsciiStrCmp (N, "boot_b") == 0);
+  UINT32  Val;
+  UINTN   Spin = 200000;
+
+  MmioWrite32 (ADI_BASE_PHYS + ADI_RD_CMD, (UINT32)ADI_SLAVE_PHYS + Reg);
+  do {
+    Val = MmioRead32 (ADI_BASE_PHYS + ADI_RD_DATA);
+  } while (((Val & BIT31) != 0) && (--Spin != 0));
+
+  return (UINT16)(Val & 0xFFFF);
+}
+
+STATIC
+EFI_STATUS
+RawIo (
+  IN EFI_BLOCK_IO_PROTOCOL  *Bio,
+  IN BOOLEAN                Write,
+  IN UINT64                 ByteOffset,
+  IN OUT VOID               *Buf,
+  IN UINTN                  Bytes
+  )
+{
+  UINT32      Bs = Bio->Media->BlockSize;
+  EFI_STATUS  Status;
+
+  if (Write) {
+    Status = Bio->WriteBlocks (Bio, Bio->Media->MediaId, DivU64x32 (ByteOffset, Bs), Bytes, Buf);
+    if (!EFI_ERROR (Status)) {
+      Status = Bio->FlushBlocks (Bio);
+    }
+
+    return Status;
+  }
+
+  return Bio->ReadBlocks (Bio, Bio->Media->MediaId, DivU64x32 (ByteOffset, Bs), Bytes, Buf);
 }
 
 STATIC
 VOID
-SaveToBootPartition (
+SaveToMisc (
   IN EFI_BLOCK_IO_PROTOCOL  *Bio,
-  IN CONST CHAR8            *Name
+  IN UINT32                 BootNo
   )
 {
   EFI_STATUS  Status;
-  UINT32      Bs   = Bio->Media->BlockSize;
-  UINT64      Size = MultU64x32 (Bio->Media->LastBlock + 1, Bs);
-  UINTN       Bytes;
+  UINT32      Bs = Bio->Media->BlockSize;
+  UINT8       *Hdr;
   UINT8       *Buf;
   UINT8       *Chk;
+  UINTN       Bytes;
+  UINT64      Off;
+  UINT32      Count = 0;
 
-  if (Size < LOG_OFFSET_BYTES + LOG_MAX_BYTES || Bio->Media->ReadOnly) {
-    Print (L"  %a: too small or read-only, skipped\r\n", Name);
+  if (Bio->Media->ReadOnly ||
+      (MultU64x32 (Bio->Media->LastBlock + 1, Bs) < LOG_BASE_BYTES + 4096 + (UINT64)LOG_ENTRIES * LOG_ENTRY_BYTES))
+  {
+    Print (L"  misc: too small or read-only, skipped\r\n");
     return;
   }
 
+  Hdr = AllocateZeroPool (Bs);
   Bytes = (mLogLen + Bs - 1) / Bs * Bs;
-  Buf   = AllocateZeroPool (Bytes);
-  Chk   = AllocatePool (Bytes);
-  if (Buf == NULL || Chk == NULL) {
+  Buf = AllocateZeroPool (Bytes);
+  Chk = AllocatePool (Bytes);
+  if (Hdr == NULL || Buf == NULL || Chk == NULL) {
     return;
   }
 
-  CopyMem (Buf, mLog, mLogLen);
-
-  Status = Bio->WriteBlocks (Bio, Bio->Media->MediaId, DivU64x32 (LOG_OFFSET_BYTES, Bs), Bytes, Buf);
-  if (!EFI_ERROR (Status)) {
-    Status = Bio->FlushBlocks (Bio);
+  /* boot counter lives in the header block */
+  if (!EFI_ERROR (RawIo (Bio, FALSE, LOG_BASE_BYTES, Hdr, Bs)) && (CompareMem (Hdr, "X669LGH1", 8) == 0)) {
+    CopyMem (&Count, Hdr + 8, sizeof (Count));
   }
 
+  Count++;
+  ZeroMem (Hdr, Bs);
+  CopyMem (Hdr, "X669LGH1", 8);
+  CopyMem (Hdr + 8, &Count, sizeof (Count));
+
+  /* put the entry number into the text, then write the entry */
+  (VOID)BootNo;
+  CopyMem (Buf, mLog, mLogLen);
+  Off = LOG_BASE_BYTES + 4096 + (UINT64)(Count % LOG_ENTRIES) * LOG_ENTRY_BYTES;
+
+  /* clear the entry slot first so stale text from a longer old entry is gone */
+  {
+    UINT8  *Zero = AllocateZeroPool (LOG_ENTRY_BYTES);
+    if (Zero != NULL) {
+      RawIo (Bio, TRUE, Off, Zero, LOG_ENTRY_BYTES);
+      FreePool (Zero);
+    }
+  }
+
+  Status = RawIo (Bio, TRUE, Off, Buf, Bytes);
   if (!EFI_ERROR (Status)) {
-    Status = Bio->ReadBlocks (Bio, Bio->Media->MediaId, DivU64x32 (LOG_OFFSET_BYTES, Bs), Bytes, Chk);
-    if (!EFI_ERROR (Status) && CompareMem (Buf, Chk, Bytes) != 0) {
+    Status = RawIo (Bio, FALSE, Off, Chk, Bytes);
+    if (!EFI_ERROR (Status) && (CompareMem (Buf, Chk, Bytes) != 0)) {
       Status = EFI_CRC_ERROR;
     }
   }
 
-  Print (L"  %a: saved %u bytes at 48MiB -> %r\r\n", Name, (UINT32)mLogLen, Status);
+  Print (L"  misc: entry %u saved (%u bytes) -> %r\r\n", Count, (UINT32)mLogLen, Status);
+  if (!EFI_ERROR (Status)) {
+    RawIo (Bio, TRUE, LOG_BASE_BYTES, Hdr, Bs);
+  }
+
+  FreePool (Hdr);
   FreePool (Buf);
   FreePool (Chk);
 }
@@ -172,6 +243,10 @@ X669LogSaveMain (
        MmioRead32 (UFS_HCI_BASE + 0x34));
   Out ("HCS: DP(device present)=%u UTRLRDY=%u UTMRLRDY=%u UCRDY=%u\r\n",
        Hcs & 1, (Hcs >> 1) & 1, (Hcs >> 2) & 1, (Hcs >> 3) & 1);
+
+  Out ("== PMIC reboot reason ==\r\n");
+  Out ("RST_STATUS=%04x (low byte: 20=recovery 30=bootloader 40=normal a0=autodl) SWRST_CTRL0=%04x\r\n",
+       AdiRead (PMIC_RST_STATUS), AdiRead (PMIC_SWRST_CTRL0));
 
   Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &N, &H);
   Out ("== BlockIo handles: %u (%r) ==\r\n", (UINT32)N, Status);
@@ -220,7 +295,7 @@ X669LogSaveMain (
   }
 
   ShowLog ();
-  Print (L"Saving log to boot_a / boot_b @48MiB...\r\n");
+  Print (L"Saving log into the misc partition...\r\n");
 
   for (I = 0; !EFI_ERROR (Status) && I < N; I++) {
     EFI_BLOCK_IO_PROTOCOL        *Bio = NULL;
@@ -236,8 +311,8 @@ X669LogSaveMain (
     }
 
     NameToAscii (Pi->Info.Gpt.PartitionName, PName, sizeof (PName));
-    if (IsBootName (PName)) {
-      SaveToBootPartition (Bio, PName);
+    if (AsciiStrCmp (PName, "misc") == 0) {
+      SaveToMisc (Bio, 0);
     }
   }
 

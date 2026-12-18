@@ -101,9 +101,8 @@ to be confirmed (the DT controller string alone may not match this unit).
 - `dblk blk0 1 1` printed zeros: most likely BLK0 is a LUN without a partition table, not a read failure. `X669LogSave` now checks every BLK.
 
 ## Retrieving the UEFI log from Android
-`startup.nsh` runs `X669LogSave.efi`, which saves a text report at offset 48 MiB of `boot_a` and `boot_b` (unused padding in both the stock and UEFI boot images). After booting back to Android with root:
+`startup.nsh` runs `X669LogSave.efi` on every UEFI boot. It prints a report (UFS regs, PMIC reboot reason, every block device) and appends it to a 7-entry ring in the `misc` partition at 512 KiB (`misc` is 1 MiB; Android only uses its first ~32 KiB). Re-flashing `boot` does not touch it. With root in Android:
 
-    su -c "dd if=/dev/block/by-name/boot_a bs=1M skip=48 count=1 of=/sdcard/uefi_log_a.txt"
-    su -c "dd if=/dev/block/by-name/boot_b bs=1M skip=48 count=1 of=/sdcard/uefi_log_b.txt"
+    su -c "dd if=/dev/block/by-name/misc bs=1k skip=512 count=128 2>/dev/null" | strings > /sdcard/uefi_log.txt
 
-The file starts with `X669LOG1`. Flashing a full 64 MiB stock boot image overwrites it.
+Upload `/sdcard/uefi_log.txt`. Each entry starts with `X669LOG1`; newest = highest counter.
