@@ -106,3 +106,8 @@ to be confirmed (the DT controller string alone may not match this unit).
     su -c "dd if=/dev/block/by-name/misc bs=1k skip=512 count=128 2>/dev/null" | strings > /sdcard/uefi_log.txt
 
 Upload `/sdcard/uefi_log.txt`. Each entry starts with `X669LOG1`; newest = highest counter.
+
+## X669AndroidBoot (chain loader)
+`startup.nsh` runs `X669AndroidBoot.efi` after the log app. It reads slot A `boot`, `vendor_boot`, `dtbo`, `init_boot` (read-only), builds the DTB and cmdline, and jumps to the kernel. 5 s countdown, any key cancels.
+Log (16 KiB) is saved to `misc` at 768 KiB:
+`su -c "dd if=/dev/block/by-name/misc bs=1k skip=768 count=16 2>/dev/null" | strings > /sdcard/androidboot_log.txt`
