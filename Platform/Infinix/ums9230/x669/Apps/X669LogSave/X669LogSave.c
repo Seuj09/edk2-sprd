@@ -445,11 +445,11 @@ AndroidCheck (
   if (Dtbo != NULL) {
     B = ReadPart (Dtbo, 0, 4096);
     if ((B != NULL) && (Be32 (B) == 0xD7B7AB1E)) {
-      UINT32  Cnt  = Be32 (B + 20);
+      UINT32  Cnt  = Be32 (B + 16);
       UINT32  Esz  = Be32 (B + 12);
-      UINT32  Eoff = Be32 (B + 16);
+      UINT32  Eoff = Be32 (B + 20);
 
-      Out ("dtbo: total=%u entries=%u entry_size=%u version=%u\r\n", Be32 (B + 4), Cnt, Esz, Be32 (B + 28));
+      Out ("dtbo: total=%u entries=%u entry_size=%u entries_off=%u version=%u\r\n", Be32 (B + 4), Cnt, Esz, Eoff, Be32 (B + 28));
       for (I = 0; I < Cnt && I < 40 && (Eoff + (I + 1) * Esz) <= 4096; I++) {
         CONST UINT8  *E = B + Eoff + I * Esz;
         Out ("dtbo[%u]: size=%u off=%u id=0x%x rev=0x%x custom0=0x%x\r\n",
