@@ -217,6 +217,254 @@ SaveToMisc (
   FreePool (Chk);
 }
 
+
+STATIC
+UINT32
+Be32 (
+  IN CONST UINT8  *P
+  )
+{
+  return ((UINT32)P[0] << 24) | ((UINT32)P[1] << 16) | ((UINT32)P[2] << 8) | P[3];
+}
+
+STATIC
+UINT32
+Le32 (
+  IN CONST UINT8  *P
+  )
+{
+  return ((UINT32)P[3] << 24) | ((UINT32)P[2] << 16) | ((UINT32)P[1] << 8) | P[0];
+}
+
+STATIC
+UINT64
+AlignUp (
+  IN UINT64  V,
+  IN UINT64  A
+  )
+{
+  return (V + A - 1) / A * A;
+}
+
+STATIC
+EFI_BLOCK_IO_PROTOCOL *
+FindPartition (
+  IN EFI_HANDLE  *H,
+  IN UINTN       N,
+  IN CONST CHAR8 *Want
+  )
+{
+  UINTN  I;
+
+  for (I = 0; I < N; I++) {
+    EFI_BLOCK_IO_PROTOCOL        *Bio = NULL;
+    EFI_PARTITION_INFO_PROTOCOL  *Pi  = NULL;
+    CHAR8                        Name[40];
+
+    if (EFI_ERROR (gBS->HandleProtocol (H[I], &gEfiBlockIoProtocolGuid, (VOID **)&Bio)) ||
+        (Bio->Media == NULL) || !Bio->Media->LogicalPartition ||
+        EFI_ERROR (gBS->HandleProtocol (H[I], &gEfiPartitionInfoProtocolGuid, (VOID **)&Pi)) ||
+        (Pi->Type != PARTITION_TYPE_GPT))
+    {
+      continue;
+    }
+
+    NameToAscii (Pi->Info.Gpt.PartitionName, Name, sizeof (Name));
+    if (AsciiStrCmp (Name, Want) == 0) {
+      return Bio;
+    }
+  }
+
+  return NULL;
+}
+
+/* Read Bytes (multiple of the block size) at a block-aligned byte offset into a new buffer. */
+STATIC
+UINT8 *
+ReadPart (
+  IN EFI_BLOCK_IO_PROTOCOL  *Bio,
+  IN UINT64                 Off,
+  IN UINTN                  Bytes
+  )
+{
+  UINT8       *B;
+  EFI_STATUS  S;
+
+  B = AllocatePool (Bytes);
+  if (B == NULL) {
+    return NULL;
+  }
+
+  S = RawIo (Bio, FALSE, Off, B, Bytes);
+  if (EFI_ERROR (S)) {
+    Out ("     read @0x%lx len 0x%x failed: %r\r\n", Off, (UINT32)Bytes, S);
+    FreePool (B);
+    return NULL;
+  }
+
+  return B;
+}
+
+STATIC
+CONST CHAR8 *
+Magic4 (
+  IN CONST UINT8  *B
+  )
+{
+  if (CompareMem (B, "070701", 6) == 0) {
+    return "cpio-newc";
+  }
+
+  if ((B[0] == 0x1F) && (B[1] == 0x8B)) {
+    return "gzip";
+  }
+
+  if ((B[0] == 0x02) && (B[1] == 0x21) && (B[2] == 0x4C) && (B[3] == 0x18)) {
+    return "lz4-legacy";
+  }
+
+  if ((B[0] == 0x04) && (B[1] == 0x22) && (B[2] == 0x4D) && (B[3] == 0x18)) {
+    return "lz4-frame";
+  }
+
+  return "unknown";
+}
+
+/* Read-only inspection of the stock slot's Android images (what an Android chain loader would use). */
+STATIC
+VOID
+AndroidCheck (
+  IN EFI_HANDLE  *H,
+  IN UINTN       N,
+  IN CONST CHAR8 *Sfx
+  )
+{
+  CHAR8                  Nm[40];
+  EFI_BLOCK_IO_PROTOCOL  *Boot, *Vb, *Ib, *Dtbo;
+  UINT8                  *B, *K;
+  UINT32                 Ksz, Rsz;
+  UINTN                  I;
+
+  Out ("== Android images, slot %a (read-only check) ==\r\n", Sfx);
+
+  AsciiSPrint (Nm, sizeof (Nm), "boot%a", Sfx);
+  Boot = FindPartition (H, N, Nm);
+  AsciiSPrint (Nm, sizeof (Nm), "vendor_boot%a", Sfx);
+  Vb = FindPartition (H, N, Nm);
+  AsciiSPrint (Nm, sizeof (Nm), "init_boot%a", Sfx);
+  Ib = FindPartition (H, N, Nm);
+  AsciiSPrint (Nm, sizeof (Nm), "dtbo%a", Sfx);
+  Dtbo = FindPartition (H, N, Nm);
+
+  if (Boot != NULL) {
+    B = ReadPart (Boot, 0, 4096);
+    if (B != NULL) {
+      Ksz = Le32 (B + 8);
+      Rsz = Le32 (B + 12);
+      Out ("boot: magic='%c%c%c%c%c%c%c%c' hdr_ver=%u kernel=%u ramdisk=%u os_ver=0x%x\r\n",
+           B[0], B[1], B[2], B[3], B[4], B[5], B[6], B[7], Le32 (B + 40), Ksz, Rsz, Le32 (B + 16));
+      Out ("boot: cmdline='%a'\r\n", (CHAR8 *)(B + 44));
+      if ((CompareMem (B, "ANDROID!", 8) == 0) && (Ksz != 0) && (Ksz < 0x4000000)) {
+        K = ReadPart (Boot, 4096, 4096);
+        if (K != NULL) {
+          Out ("boot: kernel hdr: MZ=%u ARM64magic=%u pe_off=%u text_off=0x%x\r\n",
+               (K[0] == 'M') && (K[1] == 'Z'), CompareMem (K + 0x38, "ARMd", 4) == 0,
+               Le32 (K + 0x3C), Le32 (K + 8));
+          FreePool (K);
+        }
+
+        if (Rsz != 0) {
+          K = ReadPart (Boot, 4096 + AlignUp (Ksz, 4096), 4096);
+          if (K != NULL) {
+            Out ("boot: ramdisk format=%a\r\n", Magic4 (K));
+            FreePool (K);
+          }
+        }
+      }
+
+      FreePool (B);
+    }
+  } else {
+    Out ("boot%a: partition not found\r\n", Sfx);
+  }
+
+  if (Ib != NULL) {
+    B = ReadPart (Ib, 0, 4096);
+    if (B != NULL) {
+      Out ("init_boot: magic=%a ramdisk=%u\r\n",
+           (CompareMem (B, "ANDROID!", 8) == 0) ? "ANDROID!" : "none/empty", Le32 (B + 12));
+      FreePool (B);
+    }
+  }
+
+  if (Vb != NULL) {
+    B = ReadPart (Vb, 0, 4096);
+    if ((B != NULL) && (CompareMem (B, "VNDRBOOT", 8) == 0)) {
+      UINT32  Ps    = Le32 (B + 12);
+      UINT32  Vrs   = Le32 (B + 24);
+      UINT32  Hs    = Le32 (B + 2096);
+      UINT32  Dtbs  = Le32 (B + 2100);
+      UINT32  Tbl   = Le32 (B + 2112);
+      UINT32  Bcs   = Le32 (B + 2124);
+      UINT64  DtbOff;
+      UINT8   *D;
+
+      Out ("vendor_boot: hdr_ver=%u page=%u vendor_ramdisk=%u dtb=%u rd_table=%u bootconfig=%u hdr_size=%u\r\n",
+           Le32 (B + 8), Ps, Vrs, Dtbs, Tbl, Bcs, Hs);
+      Out ("vendor_boot: cmdline='%a'\r\n", (CHAR8 *)(B + 28));
+      if ((Ps == 4096) && (Dtbs != 0) && (Dtbs < 0x100000)) {
+        DtbOff = AlignUp (Hs, Ps) + AlignUp (Vrs, Ps);
+        D = ReadPart (Vb, DtbOff, (UINTN)AlignUp (Dtbs, Ps));
+        if (D != NULL) {
+          UINTN  Found = 0;
+          for (I = 0; I + 8 <= Dtbs; I += 4) {
+            if ((Be32 (D + I) == 0xD00DFEED) && (Be32 (D + I + 4) >= 0x100) && (Be32 (D + I + 4) <= Dtbs - I)) {
+              Out ("vendor_boot: dtb #%u at +0x%x size %u (version %u)\r\n",
+                   (UINT32)Found, (UINT32)I, Be32 (D + I + 4), Be32 (D + I + 20));
+              I += (Be32 (D + I + 4) + 3) & ~3U;
+              I -= 4;
+              Found++;
+              if (Found >= 8) {
+                break;
+              }
+            }
+          }
+
+          FreePool (D);
+        }
+      }
+    } else {
+      Out ("vendor_boot: header not recognised\r\n");
+    }
+
+    if (B != NULL) {
+      FreePool (B);
+    }
+  }
+
+  if (Dtbo != NULL) {
+    B = ReadPart (Dtbo, 0, 4096);
+    if ((B != NULL) && (Be32 (B) == 0xD7B7AB1E)) {
+      UINT32  Cnt  = Be32 (B + 20);
+      UINT32  Esz  = Be32 (B + 12);
+      UINT32  Eoff = Be32 (B + 16);
+
+      Out ("dtbo: total=%u entries=%u entry_size=%u version=%u\r\n", Be32 (B + 4), Cnt, Esz, Be32 (B + 28));
+      for (I = 0; I < Cnt && I < 40 && (Eoff + (I + 1) * Esz) <= 4096; I++) {
+        CONST UINT8  *E = B + Eoff + I * Esz;
+        Out ("dtbo[%u]: size=%u off=%u id=0x%x rev=0x%x custom0=0x%x\r\n",
+             (UINT32)I, Be32 (E), Be32 (E + 4), Be32 (E + 8), Be32 (E + 12), Be32 (E + 16));
+      }
+    } else {
+      Out ("dtbo: table header not recognised\r\n");
+    }
+
+    if (B != NULL) {
+      FreePool (B);
+    }
+  }
+}
+
 EFI_STATUS
 EFIAPI
 X669LogSaveMain (
@@ -294,6 +542,7 @@ X669LogSaveMain (
     }
   }
 
+  AndroidCheck (H, N, "_a");
   ShowLog ();
   Print (L"Saving log into the misc partition...\r\n");
 
