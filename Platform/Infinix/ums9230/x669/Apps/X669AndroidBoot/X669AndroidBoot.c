@@ -56,7 +56,7 @@ extern VOID EFIAPI  ArmCleanDataCacheEntryBySetWay (IN UINTN SetWayFormat);
 /* Static part of the command line the Unisoc bootloader normally builds (copied from the
    stock /proc/cmdline of this unit; live values like battery, bootcause and timings omitted). */
 STATIC CONST CHAR8  mExtraCmdline[] =
-  "androidboot.hardware=X669 androidboot.dtbo_idx=0 lcd_id=ID36528 lcd_name=lcd36528@36528 "
+  "androidboot.verifiedbootstate=orange androidboot.hardware=X669 androidboot.dtbo_idx=0 lcd_id=ID36528 lcd_name=lcd36528@36528 "
   "tp_vendor_id=0x2010 lcd_base=9e000000 lcd_size=1612x720 pixel_clock=153600000 lcm_moden=0 "
   "logo_bpix=24 androidboot.ddrsize=4096M androidboot.ddrsize.range=[4096,5120) "
   "androidboot.lwfq.type=1 androidboot.auto.efuse=T606 androidboot.auto.chipid=UMS9230-AA "
@@ -662,17 +662,25 @@ X669AndroidBootMain (
     UINT32  Esz  = Be32 (DtboTab + 12);
     UINT32  OSz  = 0, OOff = 0;
 
+    UINT32  DtboTotal = Be32 (DtboTab + 4);
+    UINT8   *DtboAll  = NULL;
+
     if ((Cnt >= 1) && (Esz >= 8) && (Eoff + Esz <= PAGE * 4)) {
       OSz  = Be32 (DtboTab + Eoff);
       OOff = Be32 (DtboTab + Eoff + 4);
     }
 
-    Out ("dtbo: %u entries, using #0 size %u off %u\r\n", Cnt, OSz, OOff);
-    if ((OSz == 0) || (OOff + OSz > PAGE * 4)) {
-      Out ("WARN: overlay outside the first 16 KiB, continuing without overlay\r\n");
+    Out ("dtbo: %u entries, using #0 size %u off %u (total %u)\r\n", Cnt, OSz, OOff, DtboTotal);
+    if ((OSz == 0) || (DtboTotal > 0x800000) || (OOff + OSz > DtboTotal)) {
+      Out ("WARN: bad overlay entry, continuing without overlay\r\n");
+      Merged = (struct fdt_header *)DtbBlob;
+    } else if (((DtboAll = AllocatePool (AlignUp (DtboTotal, PAGE))) == NULL) ||
+               EFI_ERROR (ReadInto (Dtbo, 0, DtboAll, DtboTotal)))
+    {
+      Out ("WARN: cannot read whole dtbo, continuing without overlay\r\n");
       Merged = (struct fdt_header *)DtbBlob;
     } else {
-      Dtbo_  = DtboTab + OOff;
+      Dtbo_  = DtboAll + OOff;
       Merged = ufdt_apply_overlay ((struct fdt_header *)DtbBlob, DtbTotal, Dtbo_, OSz);
       if (Merged == NULL) {
         Out ("WARN: overlay apply failed, using the base dtb\r\n");
