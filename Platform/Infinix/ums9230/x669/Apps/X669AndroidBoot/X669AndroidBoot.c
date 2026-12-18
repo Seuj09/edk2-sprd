@@ -34,6 +34,9 @@
 #include <libufdt.h>
 #include <ufdt_overlay.h>
 
+// libufdt logs through simple-init's loggerd; we do not link it, so swallow.
+int logger_printf(enum log_level Level, char *Tag, const char *Fmt, ...) { return 0; }
+
 #define SLOT_SUFFIX         "_a"
 #define KERNEL_PHYS_BASE    0x80000000ULL
 #define DRAM_START          0x80000000ULL
