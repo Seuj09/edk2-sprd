@@ -264,6 +264,7 @@ SaveLogToMisc (
  * Find it by the "Booting Linux on physical CPU 0x0000000000 [0x" line, then save the
  * printable text around it to misc at KLOG_OFFSET.
  */
+#define CANARY_ADDR  0x80002000ULL
 #define KLOG_OFFSET  (784ULL * 1024)
 #define KLOG_BYTES   (240 * 1024)
 #define SCAN_LO      0x80000000ULL
@@ -286,6 +287,15 @@ ScanPrevKernelLog (
   EFI_BLOCK_IO_PROTOCOL  *Misc;
 
   CopyMem (&First, Pat, 8);
+
+  /* breadcrumbs left by the previous attempt (see the patch before the jump) */
+  {
+    UINT64  *Can = (UINT64 *)(UINTN)CANARY_ADDR;
+    UINT64  *Bp  = (UINT64 *)(UINTN)(SCAN_LO + 0x80000 + 45402240ULL + 0x2000);
+
+    Out ("canary: entry=%lx (C0DEC0DEC0DEC0DE = kernel first instruction ran, 1111111111111111 = never) kernel=%lx\r\n", Can[0], Can[1]);
+    Out ("canary: bss marker=%lx (BADC0FFEE0DDF00D = kernel never cleared bss, 0 = it did)\r\n", Bp[0]);
+  }
 
   /* is the kernel image we copied last time still sitting there? (proves DRAM survived) */
   {
@@ -888,8 +898,55 @@ X669AndroidBootMain (
   {
     UINT64  El = 0, Sctlr = 0;
     __asm__ volatile ("mrs %0, CurrentEL" : "=r" (El));
-    Out ("CurrentEL=%u\r\n", (UINT32)((El >> 2) & 3));
-    (VOID)Sctlr;
+    UINT64  Hcr = 0;
+    __asm__ volatile ("mrs %0, hcr_el2" : "=r" (Hcr));
+    __asm__ volatile ("mrs %0, sctlr_el2" : "=r" (Sctlr));
+    Out ("CurrentEL=%u HCR_EL2=%lx SCTLR_EL2=%lx\r\n", (UINT32)((El >> 2) & 3), Hcr, Sctlr);
+  }
+
+  /* Breadcrumb: patch the kernel's first instruction to branch to a stub that marks "entered". */
+  {
+    UINT32  *K32  = (UINT32 *)Kernel;
+    UINT32  *Stub = (UINT32 *)(UINTN)(CANARY_ADDR + 0x100);
+    UINT64  *Can  = (UINT64 *)(UINTN)CANARY_ADDR;
+    UINT64  *Bp   = (UINT64 *)(UINTN)(DRAM_START + 0x80000 + 45402240ULL + 0x2000);
+    UINT32  W     = K32[0];
+    UINT64  Ret   = (UINT64)(UINTN)Kernel + 4;
+    UINT32  Copy  = 0xD503201F;
+    BOOLEAN Ok    = TRUE;
+
+    Can[0] = 0x1111111111111111ULL;
+    Can[1] = (UINT64)(UINTN)Kernel;
+    Bp[0]  = 0xBADC0FFEE0DDF00DULL;
+
+    if ((W >> 26) == 0x05) {
+      Ret = (UINT64)(UINTN)Kernel + (UINT64)(INT64)(((INT32)(W << 6) >> 6) * 4LL);
+    } else if (((W & 0x9F000000) == 0x10000000) || ((W & 0x3B000000) == 0x18000000) || ((W & 0x7E000000) == 0x34000000) || ((W & 0x7E000000) == 0x36000000)) {
+      Ok = FALSE;
+    } else {
+      Copy = W;
+    }
+
+    if (Ok) {
+      Stub[0]  = 0x58000109;   /* ldr x9,  [lit_addr] */
+      Stub[1]  = 0x5800012A;   /* ldr x10, [lit_val]  */
+      Stub[2]  = 0xF900012A;   /* str x10, [x9]       */
+      Stub[3]  = 0xD5033F9F;   /* dsb sy              */
+      Stub[4]  = 0x5800010B;   /* ldr x11, [lit_ret]  */
+      Stub[5]  = Copy;         /* displaced instruction (or nop) */
+      Stub[6]  = 0xD61F0160;   /* br x11              */
+      Stub[7]  = 0xD503201F;
+      *(UINT64 *)&Stub[8]  = CANARY_ADDR;
+      *(UINT64 *)&Stub[10] = 0xC0DEC0DEC0DEC0DEULL;
+      *(UINT64 *)&Stub[12] = Ret;
+      K32[0] = 0x14000000 | ((UINT32)(((INT64)((UINT64)(UINTN)Stub - (UINT64)(UINTN)Kernel)) / 4) & 0x03FFFFFF);
+      WriteBackInvalidateDataCacheRange (Stub, 64);
+      WriteBackInvalidateDataCacheRange (Can, 64);
+      WriteBackInvalidateDataCacheRange (Bp, 64);
+      Out ("canary: kernel[0] %x patched -> stub at %p, returns to %lx\r\n", W, Stub, Ret);
+    } else {
+      Out ("canary: first kernel instruction %x is pc-relative, not patched\r\n", W);
+    }
   }
 
   /* Clean+invalidate by VA to the point of coherency: set/way alone may miss outer cache levels. */
@@ -914,6 +971,7 @@ X669AndroidBootMain (
   SaveLogToMisc ();
 
   ExitUefi ();
+  __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   PlatformCleanup ();
   ((KERNEL_ENTRY)(UINTN)Kernel)((UINT64)(UINTN)Dtb, 0, 0, 0);
 
