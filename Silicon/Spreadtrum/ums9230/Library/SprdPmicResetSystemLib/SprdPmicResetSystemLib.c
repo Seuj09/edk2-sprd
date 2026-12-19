@@ -28,6 +28,7 @@
 #include <Library/UefiRuntimeServicesTableLib.h>
 
 #include <Guid/EventGroup.h>
+#include <Protocol/Reset.h>
 #include <IndustryStandard/ArmStdSmc.h>
 
 #define ADI_BASE_PHYS        0x64200000ULL
@@ -49,10 +50,30 @@
 #define PWR_OFF_EN           BIT0
 #define SLP_LDO_XTL_EN       BIT2
 #define SLP_LDO_PD_EN        BIT0
-#define HWRST_STATUS_NORMAL  0x40
+#define HWRST_STATUS_RECOVERY     0x20   /* "recovery"    */
+#define HWRST_STATUS_FASTBOOT     0x30   /* "bootloader"  */
+#define HWRST_STATUS_NORMAL       0x40
+#define HWRST_STATUS_AUTODLOADER  0xA0   /* "autodloader" (download / EDL) */
 
-STATIC UINTN      mAdiBase = (UINTN)ADI_BASE_PHYS;   /* virtual after SetVirtualAddressMap */
-STATIC EFI_EVENT  mVirtualAddressChangeEvent;
+/*
+  Reboot-reason codes the Unisoc bootloader reads back from PMIC RST_STATUS
+  (same values the stock kernel's sprd-adi restart handler writes).
+  Simple Init passes them like Qualcomm's ResetSystem data:
+    recovery   -> ResetCold, data = L"RESET_PARAM"[12] + UINT8 1
+    bootloader -> ResetCold, data = L"RESET_PARAM"[12] + UINT8 2
+    EDL        -> ResetPlatformSpecific, data = L"EDL"
+*/
+#define RESET_PARAM_CHARS    12
+#define RESET_PARAM_BDATA_OFFSET  (RESET_PARAM_CHARS * sizeof (CHAR16))
+#define BDATA_RECOVERY       1
+#define BDATA_FASTBOOT       2
+
+STATIC UINTN             mAdiBase = (UINTN)ADI_BASE_PHYS;   /* virtual after SetVirtualAddressMap */
+STATIC EFI_EVENT         mVirtualAddressChangeEvent;
+STATIC UINT8             mRebootMode = HWRST_STATUS_NORMAL;
+STATIC EFI_RESET_SYSTEM  mOrigResetSystem;
+STATIC EFI_EVENT         mResetArchEvent;
+STATIC VOID              *mResetArchReg;
 
 STATIC
 UINT16
@@ -106,7 +127,7 @@ PmicReboot (
   UINT16  V;
 
   V = AdiRead (PMIC_RST_STATUS);
-  AdiWrite (PMIC_RST_STATUS, (UINT16)((V & ~0xFF) | HWRST_STATUS_NORMAL));
+  AdiWrite (PMIC_RST_STATUS, (UINT16)((V & ~0xFF) | mRebootMode));
 
   V = AdiRead (PMIC_SWRST_CTRL0);
   AdiWrite (PMIC_SWRST_CTRL0, (UINT16)(V | REG_RST_EN));
@@ -133,6 +154,93 @@ PmicPowerOff (
   AdiWrite (PMIC_PWR_PD_HW, PWR_OFF_EN);
 
   SpinWait ();
+}
+
+/* Pick the PMIC reboot-reason code out of a ResetSystem() ResetData blob. */
+STATIC
+VOID
+ParseResetData (
+  IN UINTN  DataSize,
+  IN VOID   *ResetData
+  )
+{
+  CONST CHAR16  *W = ResetData;
+  CONST UINT8   *B = ResetData;
+  UINTN         I;
+  STATIC CONST CHAR16  Param[] = L"RESET_PARAM";
+  STATIC CONST CHAR16  Edl[]   = L"EDL";
+
+  if ((ResetData == NULL) || (DataSize < sizeof (Edl) - sizeof (CHAR16))) {
+    return;
+  }
+
+  /* Qualcomm style: L"RESET_PARAM" + UINT8 reason */
+  if (DataSize > RESET_PARAM_BDATA_OFFSET) {
+    for (I = 0; I < ARRAY_SIZE (Param) - 1; I++) {
+      if (W[I] != Param[I]) {
+        break;
+      }
+    }
+
+    if (I == ARRAY_SIZE (Param) - 1) {
+      if (B[RESET_PARAM_BDATA_OFFSET] == BDATA_RECOVERY) {
+        mRebootMode = HWRST_STATUS_RECOVERY;
+      } else if (B[RESET_PARAM_BDATA_OFFSET] == BDATA_FASTBOOT) {
+        mRebootMode = HWRST_STATUS_FASTBOOT;
+      }
+
+      return;
+    }
+  }
+
+  /* L"EDL" (no terminator required) */
+  if ((DataSize >= 3 * sizeof (CHAR16)) && (W[0] == L'E') && (W[1] == L'D') && (W[2] == L'L')) {
+    mRebootMode = HWRST_STATUS_AUTODLOADER;
+  }
+}
+
+/*
+  The generic ResetSystemRuntimeDxe drops ResetData for Cold/Warm resets, so
+  wrap gRT->ResetSystem once the reset arch protocol exists to see it.
+*/
+STATIC
+VOID
+EFIAPI
+ResetSystemHook (
+  IN EFI_RESET_TYPE  ResetType,
+  IN EFI_STATUS      ResetStatus,
+  IN UINTN           DataSize,
+  IN VOID            *ResetData OPTIONAL
+  )
+{
+  if ((ResetType != EfiResetShutdown) && (ResetData != NULL)) {
+    ParseResetData (DataSize, ResetData);
+  }
+
+  mOrigResetSystem (ResetType, ResetStatus, DataSize, ResetData);
+}
+
+STATIC
+VOID
+EFIAPI
+ResetArchNotify (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  VOID  *Unused;
+
+  if (EFI_ERROR (gBS->LocateProtocol (&gEfiResetArchProtocolGuid, NULL, &Unused)) ||
+      (mOrigResetSystem != NULL) || (gRT->ResetSystem == ResetSystemHook))
+  {
+    return;
+  }
+
+  mOrigResetSystem  = gRT->ResetSystem;
+  gRT->ResetSystem  = ResetSystemHook;
+  gRT->Hdr.CRC32    = 0;
+  gBS->CalculateCrc32 (gRT, gRT->Hdr.HeaderSize, &gRT->Hdr.CRC32);
+  gBS->CloseEvent (Event);
 }
 
 VOID
@@ -173,6 +281,7 @@ ResetPlatformSpecific (
   IN VOID   *ResetData
   )
 {
+  ParseResetData (DataSize, ResetData);
   ResetCold ();
 }
 
@@ -185,6 +294,9 @@ VirtualAddressChangeCallback (
   )
 {
   gRT->ConvertPointer (0, (VOID **)&mAdiBase);
+  if (mOrigResetSystem != NULL) {
+    gRT->ConvertPointer (0, (VOID **)&mOrigResetSystem);
+  }
 }
 
 EFI_STATUS
@@ -219,5 +331,16 @@ SprdPmicResetLibConstructor (
                   &mVirtualAddressChangeEvent
                   );
   ASSERT_EFI_ERROR (Status);
+
+  /* Capture ResetData (recovery / bootloader / EDL) once ResetSystem is installed */
+  Status = gBS->CreateEvent (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, ResetArchNotify, NULL, &mResetArchEvent);
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->RegisterProtocolNotify (&gEfiResetArchProtocolGuid, mResetArchEvent, &mResetArchReg);
+  }
+
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "SprdPmicReset: reboot reason hook not installed: %r\n", Status));
+  }
+
   return EFI_SUCCESS;
 }

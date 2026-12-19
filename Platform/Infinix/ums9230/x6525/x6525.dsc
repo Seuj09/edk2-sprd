@@ -28,4 +28,6 @@
   gSprdTokenSpaceGuid.PcdMipiDisplayInitialized|TRUE
 
 [Components.common]
+  # eMMC storage (moved here from the shared dxe.dsc.inc; the X669 uses UFS)
+  Silicon/Spreadtrum/ums9230/Drivers/SprdEmmcDxe/SprdEmmcDxe.inf
   Silicon/Spreadtrum/ums9230/Drivers/SprdTd4160TouchDxe/SprdTd4160TouchDxe.inf

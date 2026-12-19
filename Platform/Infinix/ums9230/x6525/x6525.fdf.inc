@@ -1,4 +1,5 @@
 // per-device BSP DXEs
+  INF Silicon/Spreadtrum/ums9230/Drivers/SprdEmmcDxe/SprdEmmcDxe.inf
   INF Silicon/Spreadtrum/ums9230/Drivers/SprdTd4160TouchDxe/SprdTd4160TouchDxe.inf
 
 // UEFI Shell auto-diagnostic script (exposed as FS0:\startup.nsh)
