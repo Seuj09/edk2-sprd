@@ -255,6 +255,139 @@ SaveLogToMisc (
   FreePool (Buf);
 }
 
+
+/*
+ * After a hung/crashed kernel boot and a manual reset, DRAM usually still holds the
+ * kernel's printk ring (static __log_buf inside the Image's bss at 0x80080000+).
+ * Find it by the "Booting Linux on physical CPU 0x0000000000 [0x" line, then save the
+ * printable text around it to misc at KLOG_OFFSET.
+ */
+#define KLOG_OFFSET  (784ULL * 1024)
+#define KLOG_BYTES   (240 * 1024)
+#define SCAN_LO      0x80000000ULL
+#define SCAN_HI      0x84000000ULL
+
+STATIC
+VOID
+ScanPrevKernelLog (
+  VOID
+  )
+{
+  CONST CHAR8  *Pat    = "Booting Linux on physical CPU 0x0000000000 [0x";
+  UINTN        PatLen  = AsciiStrLen (Pat);
+  UINT64       First;
+  UINT8        *Hit    = NULL;
+  EFI_MEMORY_DESCRIPTOR  *Map = NULL, *D;
+  UINTN        Size = 0, Key, DescSize, Pages, Off;
+  UINT32       DescVer;
+  EFI_STATUS   S;
+  EFI_BLOCK_IO_PROTOCOL  *Misc;
+
+  CopyMem (&First, Pat, 8);
+
+  /* is the kernel image we copied last time still sitting there? (proves DRAM survived) */
+  {
+    UINT8  *K = (UINT8 *)(UINTN)(SCAN_LO + 0x80000);
+    Out ("prevlog: Image header at 80080000: %a (ARMd@+0x38)\r\n",
+         (CompareMem (K + 0x38, "ARMd", 4) == 0) ? "present" : "absent");
+  }
+
+  S = gBS->GetMemoryMap (&Size, Map, &Key, &DescSize, &DescVer);
+  if (S != EFI_BUFFER_TOO_SMALL) {
+    return;
+  }
+
+  Pages = EFI_SIZE_TO_PAGES (Size) + 2;
+  Map   = AllocatePages (Pages);
+  if (Map == NULL) {
+    return;
+  }
+
+  Size = EFI_PAGES_TO_SIZE (Pages);
+  if (EFI_ERROR (gBS->GetMemoryMap (&Size, Map, &Key, &DescSize, &DescVer))) {
+    FreePages (Map, Pages);
+    return;
+  }
+
+  for (Off = 0; Off < Size && Hit == NULL; Off += DescSize) {
+    UINT64  Lo, Hi, P;
+
+    D = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Off);
+    if (D->Type != EfiConventionalMemory) {
+      continue;
+    }
+
+    Lo = D->PhysicalStart;
+    Hi = Lo + D->NumberOfPages * EFI_PAGE_SIZE;
+    if (Lo < SCAN_LO) {
+      Lo = SCAN_LO;
+    }
+
+    if (Hi > SCAN_HI) {
+      Hi = SCAN_HI;
+    }
+
+    for (P = Lo; P + 64 <= Hi; P += 4) {
+      if ((*(volatile UINT64 *)(UINTN)P == First) && (CompareMem ((VOID *)(UINTN)P, Pat, PatLen) == 0)) {
+        Hit = (UINT8 *)(UINTN)P;
+        break;
+      }
+    }
+  }
+
+  FreePages (Map, Pages);
+
+  if (Hit == NULL) {
+    Out ("prevlog: no kernel printk text found in 80000000-84000000\r\n");
+    return;
+  }
+
+  Out ("prevlog: kernel printk text found at %p\r\n", Hit);
+
+  Misc = FindPartition ("misc");
+  if ((Misc != NULL) && !Misc->Media->ReadOnly && (Misc->Media->BlockSize != 0) &&
+      (MultU64x32 (Misc->Media->LastBlock + 1, Misc->Media->BlockSize) >= KLOG_OFFSET + KLOG_BYTES))
+  {
+    UINT8  *Buf = AllocateZeroPool (KLOG_BYTES);
+    UINT8  *Src = Hit - 0x2000;
+    UINT8  *End = Hit + 0x80000;
+    UINTN  Len  = 0, Run = 0;
+    UINT8  *P;
+
+    if (Buf != NULL) {
+      CopyMem (Buf, "X669KLG1\n", 9);
+      Len = 9;
+      for (P = Src; P < End && Len < KLOG_BYTES - 2; P++) {
+        UINT8  C = *P;
+        if (((C >= 0x20) && (C < 0x7F)) || (C == '\t')) {
+          Run++;
+          if (Run == 4) {
+            /* backfill the first 3 chars of this run */
+            Buf[Len++] = P[-3];
+            Buf[Len++] = P[-2];
+            Buf[Len++] = P[-1];
+          }
+
+          if (Run >= 4) {
+            Buf[Len++] = C;
+          }
+        } else {
+          if (Run >= 4) {
+            Buf[Len++] = '\n';
+          }
+
+          Run = 0;
+        }
+      }
+
+      Misc->WriteBlocks (Misc, Misc->Media->MediaId, DivU64x32 (KLOG_OFFSET, Misc->Media->BlockSize), KLOG_BYTES, Buf);
+      Misc->FlushBlocks (Misc);
+      Out ("prevlog: saved %u bytes of text to misc @784K (dd skip=784 count=240)\r\n", (UINT32)Len);
+      FreePool (Buf);
+    }
+  }
+}
+
 /* Append Tok (Len chars) to Cmd unless it starts with one of the dropped prefixes. */
 STATIC
 VOID
@@ -451,6 +584,8 @@ X669AndroidBootMain (
   }
 
   Out ("X669ABT2 Android chain loader (flush-per-line), slot " SLOT_SUFFIX "\r\n");
+
+  ScanPrevKernelLog ();
 
   if (!Countdown ()) {
     Print (L"Cancelled.\r\n");
