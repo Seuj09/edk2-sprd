@@ -56,7 +56,7 @@ extern VOID EFIAPI  ArmCleanDataCacheEntryBySetWay (IN UINTN SetWayFormat);
 /* Static part of the command line the Unisoc bootloader normally builds (copied from the
    stock /proc/cmdline of this unit; live values like battery, bootcause and timings omitted). */
 STATIC CONST CHAR8  mExtraCmdline[] =
-  "androidboot.verifiedbootstate=orange androidboot.hardware=X669 androidboot.dtbo_idx=0 lcd_id=ID36528 lcd_name=lcd36528@36528 "
+  "ignore_loglevel androidboot.verifiedbootstate=orange androidboot.hardware=X669 androidboot.dtbo_idx=0 lcd_id=ID36528 lcd_name=lcd36528@36528 "
   "tp_vendor_id=0x2010 lcd_base=9e000000 lcd_size=1612x720 pixel_clock=153600000 lcm_moden=0 "
   "logo_bpix=24 androidboot.ddrsize=4096M androidboot.ddrsize.range=[4096,5120) "
   "androidboot.lwfq.type=1 androidboot.auto.efuse=T606 androidboot.auto.chipid=UMS9230-AA "
@@ -679,7 +679,7 @@ X669AndroidBootMain (
       Out ("WARN: bad overlay entry, continuing without overlay\r\n");
       Merged = (struct fdt_header *)DtbBlob;
     } else if (((DtboAll = AllocatePool (AlignUp (DtboTotal, PAGE))) == NULL) ||
-               EFI_ERROR (ReadInto (Dtbo, 0, DtboAll, DtboTotal)))
+               EFI_ERROR (ReadInto (Dtbo, 0, DtboAll, AlignUp (DtboTotal, PAGE))))
     {
       Out ("WARN: cannot read whole dtbo, continuing without overlay\r\n");
       Merged = (struct fdt_header *)DtbBlob;
@@ -762,6 +762,13 @@ X669AndroidBootMain (
 
     fdt_pack (Dtb);
     Out ("final dtb at %p (%u bytes)\r\n", Dtb, fdt_totalsize (Dtb));
+  }
+
+  {
+    UINT64  El = 0, Sctlr = 0;
+    __asm__ volatile ("mrs %0, CurrentEL" : "=r" (El));
+    Out ("CurrentEL=%u\r\n", (UINT32)((El >> 2) & 3));
+    (VOID)Sctlr;
   }
 
   Out ("jumping to kernel at %p with x0=%p\r\n", Kernel, Dtb);
