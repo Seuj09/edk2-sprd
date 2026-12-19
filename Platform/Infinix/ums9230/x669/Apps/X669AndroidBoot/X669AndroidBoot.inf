@@ -37,3 +37,4 @@
 [Protocols]
   gEfiBlockIoProtocolGuid
   gEfiPartitionInfoProtocolGuid
+  gEfiLoadedImageProtocolGuid

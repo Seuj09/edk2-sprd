@@ -24,6 +24,8 @@
 #include <Protocol/PartitionInfo.h>
 #include <Library/ArmLib.h>
 #include <Library/BaseLib.h>
+#include <Library/CacheMaintenanceLib.h>
+#include <Protocol/LoadedImage.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/PrintLib.h>
@@ -290,6 +292,20 @@ ScanPrevKernelLog (
     UINT8  *K = (UINT8 *)(UINTN)(SCAN_LO + 0x80000);
     Out ("prevlog: Image header at 80080000: %a (ARMd@+0x38)\r\n",
          (CompareMem (K + 0x38, "ARMd", 4) == 0) ? "present" : "absent");
+  }
+
+  {
+    /* the stock kernel's .bss (zeros in the file) starts at +45402240; non-zero bytes = the kernel ran */
+    UINT64  *B   = (UINT64 *)(UINTN)(SCAN_LO + 0x80000 + 45402240ULL);
+    UINTN   N, Nz = 0;
+
+    for (N = 0; N < (0x180000 / 8); N++) {
+      if (B[N] != 0) {
+        Nz++;
+      }
+    }
+
+    Out ("prevlog: kernel bss non-zero qwords: %u of %u\r\n", (UINT32)Nz, (UINT32)(0x180000 / 8));
   }
 
   S = gBS->GetMemoryMap (&Size, Map, &Key, &DescSize, &DescVer);
@@ -904,6 +920,24 @@ X669AndroidBootMain (
     __asm__ volatile ("mrs %0, CurrentEL" : "=r" (El));
     Out ("CurrentEL=%u\r\n", (UINT32)((El >> 2) & 3));
     (VOID)Sctlr;
+  }
+
+  /* Clean+invalidate by VA to the point of coherency: set/way alone may miss outer cache levels. */
+  {
+    EFI_LOADED_IMAGE_PROTOCOL  *Li = NULL;
+
+    WriteBackInvalidateDataCacheRange (Kernel, (UINTN)ImageSize);
+    if (Ramdisk != NULL) {
+      WriteBackInvalidateDataCacheRange (Ramdisk, (UINTN)RamdiskTotal);
+    }
+
+    WriteBackInvalidateDataCacheRange (Dtb, (UINTN)DtbSize);
+    if (!EFI_ERROR (gBS->HandleProtocol (gImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Li)) && (Li != NULL)) {
+      WriteBackInvalidateDataCacheRange (Li->ImageBase, (UINTN)Li->ImageSize);
+    }
+
+    ArmDataSynchronizationBarrier ();
+    Out ("cache: flushed kernel/initrd/dtb/loader by VA\r\n");
   }
 
   Out ("jumping to kernel at %p with x0=%p\r\n", Kernel, Dtb);
