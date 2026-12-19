@@ -71,6 +71,7 @@ STATIC CONST CHAR8  mExtraCmdline[] =
   "androidboot.boot_devices=soc/soc:ap-apb/20200000.ufs androidboot.vendor.skip.init=0 "
   "sensor_name=mxc4005,stk33562,mmc5603,";
 
+STATIC VOID SaveLogToMisc (VOID);
 STATIC CHAR8   *mLog;
 STATIC UINTN   mLogLen;
 
@@ -100,6 +101,9 @@ Out (
     C[1] = 0;
     gST->ConOut->OutputString (gST->ConOut, C);
   }
+
+  /* flush to misc after every line so a hang still leaves a trail */
+  SaveLogToMisc ();
 }
 
 STATIC
@@ -231,7 +235,7 @@ SaveLogToMisc (
   UINT8                  *Buf;
   UINT32                 Bs;
 
-  if ((Misc == NULL) || Misc->Media->ReadOnly) {
+  if ((mLog == NULL) || (Misc == NULL) || Misc->Media->ReadOnly) {
     return;
   }
 
@@ -446,7 +450,7 @@ X669AndroidBootMain (
     return EFI_OUT_OF_RESOURCES;
   }
 
-  Out ("X669ABT1 Android chain loader, slot " SLOT_SUFFIX "\r\n");
+  Out ("X669ABT2 Android chain loader (flush-per-line), slot " SLOT_SUFFIX "\r\n");
 
   if (!Countdown ()) {
     Print (L"Cancelled.\r\n");
@@ -681,6 +685,7 @@ X669AndroidBootMain (
       Merged = (struct fdt_header *)DtbBlob;
     } else {
       Dtbo_  = DtboAll + OOff;
+      Out ("applying overlay...\r\n");
       Merged = ufdt_apply_overlay ((struct fdt_header *)DtbBlob, DtbTotal, Dtbo_, OSz);
       if (Merged == NULL) {
         Out ("WARN: overlay apply failed, using the base dtb\r\n");
