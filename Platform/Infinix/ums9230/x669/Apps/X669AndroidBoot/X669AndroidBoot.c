@@ -308,54 +308,24 @@ ScanPrevKernelLog (
     Out ("prevlog: kernel bss non-zero qwords: %u of %u\r\n", (UINT32)Nz, (UINT32)(0x180000 / 8));
   }
 
-  S = gBS->GetMemoryMap (&Size, Map, &Key, &DescSize, &DescVer);
-  if (S != EFI_BUFFER_TOO_SMALL) {
-    return;
-  }
-
-  Pages = EFI_SIZE_TO_PAGES (Size) + 2;
-  Map   = AllocatePages (Pages);
-  if (Map == NULL) {
-    return;
-  }
-
-  Size = EFI_PAGES_TO_SIZE (Pages);
-  if (EFI_ERROR (gBS->GetMemoryMap (&Size, Map, &Key, &DescSize, &DescVer))) {
-    FreePages (Map, Pages);
-    return;
-  }
-
-  for (Off = 0; Off < Size && Hit == NULL; Off += DescSize) {
-    UINT64  Lo, Hi, P;
-
-    D = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Off);
-    if (D->Type != EfiConventionalMemory) {
-      continue;
-    }
-
-    Lo = D->PhysicalStart;
-    Hi = Lo + D->NumberOfPages * EFI_PAGE_SIZE;
-    if (Lo < SCAN_LO) {
-      Lo = SCAN_LO;
-    }
-
-    if (Hi > SCAN_HI) {
-      Hi = SCAN_HI;
-    }
+  /* raw scan of the kernel region (ignore the UEFI memory map labels) */
+  {
+    UINT64  P;
+    UINT64  Lo = SCAN_LO + 0x80000;
+    UINT64  Hi = SCAN_LO + 0x80000 + 0x3000000;   /* 48 MiB: image + bss */
 
     for (P = Lo; P + 64 <= Hi; P += 4) {
       if ((*(volatile UINT64 *)(UINTN)P == First) && (CompareMem ((VOID *)(UINTN)P, Pat, PatLen) == 0)) {
         Hit = (UINT8 *)(UINTN)P;
-        break;
       }
     }
   }
 
-  FreePages (Map, Pages);
+  (VOID)Map; (VOID)Size; (VOID)Key; (VOID)DescSize; (VOID)DescVer; (VOID)Pages; (VOID)Off; (VOID)D; (VOID)S;
 
   if (Hit == NULL) {
-    Out ("prevlog: no kernel printk text found in 80000000-84000000\r\n");
-    return;
+    Out ("prevlog: no 'Booting Linux' line; dumping all strings from kernel bss instead\r\n");
+    Hit = (UINT8 *)(UINTN)(SCAN_LO + 0x80000 + 45402240ULL + 0x2000);   /* Src = Hit-0x2000 = bss start */
   }
 
   Out ("prevlog: kernel printk text found at %p\r\n", Hit);
